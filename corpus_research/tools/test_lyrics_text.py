@@ -251,3 +251,21 @@ def test_key_normalise_lowercases_and_collapses_whitespace():
 
 def test_key_normalise_none_is_empty():
     assert key_normalise(None) == ""
+
+
+def test_dedupe_batched_matches_single_batch():
+    rows = [
+        (1, "a", "t", 0, 50, "s1", 1),
+        (2, "a", "t", 1, 10, "s2", 1),
+        (3, "a", "t", 1, 20, "s3", 1),
+        (4, "b", "u", 1, 9, "s3", 1),
+        (5, "c", "v", 1, 9, "s5", 0),
+        (6, "d", "w", 1, 12, "s6", 1),
+        (7, "e", "x", 1, 12, "s6", 1),
+    ]
+    single = _make_songs(rows)
+    apply_dedupe(single)
+    batched = _make_songs(rows)
+    apply_dedupe(batched, batch_size=1)
+    assert _keep_map(batched) == _keep_map(single)
+    assert _keep_map(batched) == {1: 0, 2: 0, 3: 1, 4: 0, 5: 0, 6: 1, 7: 0}
