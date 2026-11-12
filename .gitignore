@@ -1,0 +1,19 @@
+# コーパスは権利上の理由で配布しない
+data/
+
+# モデル・書き出し成果物
+*.pt
+*.safetensors
+*.mlpackage/
+*.mlmodelc/
+*.onnx
+*.onnx.data
+checkpoints*/
+
+# Python
+.venv/
+__pycache__/
+*.pyc
+
+# macOS
+.DS_Store
