@@ -7,6 +7,7 @@ import pytest
 from lyrics_text import (
     apply_dedupe,
     ascii_ratio,
+    key_normalise,
     choose_source_text,
     classify,
     en_stop_ratio,
@@ -240,3 +241,13 @@ def test_dedupe_is_idempotent():
     first = _keep_map(conn)
     apply_dedupe(conn)
     assert _keep_map(conn) == first == {1: 1, 2: 0}
+
+
+# ---------- key normalisation ----------
+
+def test_key_normalise_lowercases_and_collapses_whitespace():
+    assert key_normalise("  Synthetic   Name\tHere ") == "synthetic name here"
+
+
+def test_key_normalise_none_is_empty():
+    assert key_normalise(None) == ""
