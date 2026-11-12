@@ -89,7 +89,7 @@ def test_empty_lines_are_dropped_and_lines_stripped():
 
 ENGLISH = ["I know you want me", "and it is what we do"]
 SPANISH_LIKE = ["El corazón late fuerte cuando te veo pasar"]
-JAPANESE_LIKE = ["夜空の星が きれいだね 君と見上げた"]
+JAPANESE_LIKE = ["夜空の星がきれいだね君と見上げた"]
 
 
 def test_ascii_ratio_english_is_one():
