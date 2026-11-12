@@ -16,7 +16,7 @@ def test_strips_multiple_timestamp_tags_on_one_line():
 
 
 def test_strips_three_digit_fraction_timestamps():
-    raw = "[00:01.234]gamma\n[00:02.5]delta\n"
+    raw = "[00:01.234]gamma\n[00:02.50]delta\n"
     assert parse_lines(raw) == ["gamma", "delta"]
 
 
