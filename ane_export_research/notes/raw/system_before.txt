@@ -1,0 +1,10 @@
+# 計測前のシステム状態（sweep 開始直前）
+Thu Nov 12 23:56:10 JST 2026
+--- uptime
+23:56  up 7 days, 23:52, 2 users, load averages: 5.90 5.74 6.55
+--- top 5 CPU processes (%cpu, comm)
+ 81.6 /Applications/OpenTTD.app/Contents/MacOS/openttd
+ 72.1 /System/Library/ExtensionKit/Extensions/Storage.appex/Contents/MacOS/Storage
+ 44.5 /System/Library/PrivateFrameworks/SkyLight.framework/Resources/WindowServer
+ 30.4 /Applications/UX Audio Router.app/Contents/Frameworks/UX Audio Router Helper (Renderer).app/Contents/MacOS/UX Audio Router Helper (Renderer)
+ 16.4 /Applications/Discord.app/Contents/Frameworks/Discord Helper (Renderer).app/Contents/MacOS/Discord Helper (Renderer)
