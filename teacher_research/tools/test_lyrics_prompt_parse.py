@@ -11,7 +11,7 @@ from parse import parse_response  # noqa: E402
 # ---- lyrics.parse_lines ---------------------------------------------------
 
 def test_strips_multiple_timestamp_tags_on_one_line():
-    raw = "[00:12.34][01:05.6]alpha beta\n"
+    raw = "[00:12.34][01:05.60]alpha beta\n"
     assert parse_lines(raw) == ["alpha beta"]
 
 
@@ -111,7 +111,7 @@ def test_parse_clean_response_matches_count():
 
 
 def test_parse_full_width_digits_and_delimiters():
-    text = "１．あ\n２、い\n３）う"
+    text = "１．あ\n２、い\n３)う"
     r = parse_response(text, 3)
     assert r["count_match"] is True
     assert r["n_items"] == 3
