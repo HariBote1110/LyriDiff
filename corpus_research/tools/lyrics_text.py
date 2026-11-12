@@ -87,24 +87,24 @@ def text_sha1(lines):
     return hashlib.sha1("\n".join(normalised).encode("utf-8")).hexdigest()
 
 
-def apply_dedupe(conn, batch_size=5000):
+def apply_dedupe(conn, batch_size=200_000, progress=None):
     """Set songs.keep by the two-step rule over strict=1 rows.
 
     Step 1: per (artist_key, title_key), keep one row preferring has_synced=1,
     then larger n_lines, then smaller track_id. Step 2: among step-1 survivors,
-    per text_sha1 keep the smallest track_id.
+    per text_sha1 keep the smallest track_id. Every row gets keep 1 (survivor)
+    or 0 (everything else, including NULL left by an earlier run).
 
-    Space-conscious for a large table: the keep column is added with DEFAULT 0
-    (metadata only, no row rewrite), and only survivors are updated, in
-    committed batches, so the rewrite never needs the whole table's worth of
-    free space at once.
+    Space-conscious for a large table: the rows are visited in track_id ranges
+    of width batch_size, and each range is committed on its own, so rewritten
+    pages are reused by later ranges instead of growing the file. Only rows
+    whose keep value changes are written. progress, if given, is called with
+    (lo, hi) after each committed range.
     """
     columns = {row[1] for row in conn.execute("PRAGMA table_info(songs)")}
     if "keep" not in columns:
         conn.execute("ALTER TABLE songs ADD COLUMN keep INTEGER DEFAULT 0")
-    else:
-        conn.execute("UPDATE songs SET keep = 0 WHERE keep <> 0")
-    conn.commit()
+        conn.commit()
     conn.execute("DROP TABLE IF EXISTS temp._dedupe_step1")
     conn.execute("DROP TABLE IF EXISTS temp._dedupe_survivors")
     conn.execute(
@@ -134,22 +134,24 @@ def apply_dedupe(conn, batch_size=5000):
         """
     )
     conn.commit()
-    last = -(2 ** 62)
-    while True:
-        ids = [
-            row[0] for row in conn.execute(
-                "SELECT track_id FROM _dedupe_survivors "
-                "WHERE track_id > ? ORDER BY track_id LIMIT ?",
-                (last, batch_size),
-            )
-        ]
-        if not ids:
-            break
-        conn.executemany(
-            "UPDATE songs SET keep = 1 WHERE track_id = ?", [(i,) for i in ids]
+    lo_id, hi_id = conn.execute("SELECT min(track_id), max(track_id) FROM songs").fetchone()
+    if lo_id is not None:
+        target = (
+            "CASE WHEN track_id IN (SELECT track_id FROM _dedupe_survivors) "
+            "THEN 1 ELSE 0 END"
         )
-        conn.commit()
-        last = ids[-1]
+        lo = lo_id
+        while lo <= hi_id:
+            hi = lo + batch_size - 1
+            conn.execute(
+                f"UPDATE songs SET keep = {target} "
+                f"WHERE track_id BETWEEN ? AND ? AND keep IS NOT {target}",
+                (lo, hi),
+            )
+            conn.commit()
+            if progress is not None:
+                progress(lo, hi)
+            lo = hi + 1
     conn.execute("DROP TABLE _dedupe_step1")
     conn.execute("DROP TABLE _dedupe_survivors")
     conn.commit()

@@ -2,27 +2,26 @@
 
 Usage: python tools/finalise_extract.py
 
-Space-conscious (the extract is tens of GB on a nearly full SSD):
+Space and I/O notes (the extract is about 48 GB on a nearly full exFAT SSD):
 - Temp files for sorts go to a directory on the SSD (TMPDIR), not the internal disk.
-- Index builds run with journal_mode=OFF. CREATE INDEX does not modify the songs
-  table's existing pages; a build interrupted by a crash leaves only a partial
-  index, which is dropped and rebuilt on the next run (DROP INDEX IF EXISTS).
-  The default rollback journal grew to about 25 GB during the first attempt and
-  filled the disk.
-- apply_dedupe adds keep with DEFAULT 0 and updates survivors in committed batches.
+- Indexes are created with IF NOT EXISTS; a finished index is kept.
+- apply_dedupe rewrites rows in committed track_id ranges (see lyrics_text.py),
+  so the rollback journal of any one step stays bounded. A first attempt ran a
+  single UPDATE over all rows, grew a rollback journal to about 25 GB and filled
+  the disk; that journal then needed about 2.5 hours to roll back.
 """
 
 import os
 import shutil
 import sqlite3
 import sys
+import time
 from pathlib import Path
 
 from lyrics_text import apply_dedupe
 from scan_lrclib import OUT_DB
 
 TMP_DIR = Path(OUT_DB).parent / "tmp"
-MIN_FREE_BYTES = 2 * 1024**3
 
 INDEXES = [
     ("idx_songs_artist_title", "artist_key, title_key"),
@@ -31,20 +30,12 @@ INDEXES = [
 ]
 
 
-def free_bytes(path):
-    stat = os.statvfs(path)
-    return stat.f_bavail * stat.f_frsize
-
-
 def build_indexes(conn):
-    conn.execute("PRAGMA journal_mode = OFF")
     for name, cols in INDEXES:
-        if free_bytes(Path(OUT_DB).parent) < MIN_FREE_BYTES:
-            raise SystemExit(f"free space below threshold before {name}; stopping")
-        conn.execute(f"DROP INDEX IF EXISTS {name}")
-        conn.execute(f"CREATE INDEX {name} ON songs ({cols})")
-        print(f"built {name}", flush=True)
-    conn.execute("PRAGMA journal_mode = DELETE")
+        t0 = time.time()
+        conn.execute(f"CREATE INDEX IF NOT EXISTS {name} ON songs ({cols})")
+        conn.commit()
+        print(f"index {name} ready in {time.time() - t0:.0f}s", flush=True)
 
 
 def main():
@@ -52,8 +43,17 @@ def main():
     os.environ["TMPDIR"] = str(TMP_DIR)
     conn = sqlite3.connect(OUT_DB)
     build_indexes(conn)
-    conn.execute("PRAGMA synchronous = NORMAL")
-    apply_dedupe(conn)
+    t0 = time.time()
+    last = {"t": t0}
+
+    def progress(lo, hi):
+        now = time.time()
+        if now - last["t"] >= 60:
+            last["t"] = now
+            print(f"dedupe progress: track_id up to {hi} elapsed {now - t0:.0f}s", flush=True)
+
+    apply_dedupe(conn, progress=progress)
+    print(f"dedupe done in {time.time() - t0:.0f}s", flush=True)
     kept = conn.execute("SELECT count(*) FROM songs WHERE keep = 1").fetchone()[0]
     strict = conn.execute("SELECT count(*) FROM songs WHERE strict = 1").fetchone()[0]
     print(f"strict={strict} keep={kept}", flush=True)
