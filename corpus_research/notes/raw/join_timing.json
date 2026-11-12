@@ -1,0 +1,82 @@
+{
+  "python": "3.12.13",
+  "sqlite": "3.53.4",
+  "window_size_ids": 20000,
+  "samples": [
+    {
+      "direction": "tracks",
+      "id_window": [
+        8000000,
+        8020000
+      ],
+      "rows": 7560,
+      "text_bytes": 18262587,
+      "seconds": 0.777,
+      "rows_per_second": 9729.4
+    },
+    {
+      "direction": "lyrics",
+      "id_window": [
+        8000000,
+        8020000
+      ],
+      "rows": 19854,
+      "text_bytes": 36583754,
+      "seconds": 1.315,
+      "rows_per_second": 15097.6
+    },
+    {
+      "direction": "lyrics",
+      "id_window": [
+        17000000,
+        17020000
+      ],
+      "rows": 19888,
+      "text_bytes": 44758498,
+      "seconds": 1.518,
+      "rows_per_second": 13103.0
+    },
+    {
+      "direction": "tracks",
+      "id_window": [
+        17000000,
+        17020000
+      ],
+      "rows": 20001,
+      "text_bytes": 46273940,
+      "seconds": 1.707,
+      "rows_per_second": 11718.5
+    },
+    {
+      "direction": "tracks",
+      "id_window": [
+        31000000,
+        31020000
+      ],
+      "rows": 20001,
+      "text_bytes": 46343012,
+      "seconds": 1.628,
+      "rows_per_second": 12285.2
+    },
+    {
+      "direction": "lyrics",
+      "id_window": [
+        31000000,
+        31020000
+      ],
+      "rows": 19931,
+      "text_bytes": 53160446,
+      "seconds": 2.03,
+      "rows_per_second": 9819.7
+    }
+  ],
+  "summary": {
+    "tracks": {
+      "median_rows_per_second": 11718.5
+    },
+    "lyrics": {
+      "median_rows_per_second": 13103.0
+    }
+  },
+  "chosen": "lyrics"
+}
