@@ -269,3 +269,16 @@ def test_dedupe_batched_matches_single_batch():
     apply_dedupe(batched, batch_size=1)
     assert _keep_map(batched) == _keep_map(single)
     assert _keep_map(batched) == {1: 0, 2: 0, 3: 1, 4: 0, 5: 0, 6: 1, 7: 0}
+
+
+def test_dedupe_sets_zero_not_null_when_keep_column_exists_with_nulls():
+    # The first extract run added keep without a DEFAULT, so rows hold NULL.
+    conn = _make_songs([
+        (1, "a", "t", 1, 20, "s1", 1),
+        (2, "b", "u", 1, 20, "s2", 1),
+        (3, "a", "t", 0, 5, "s3", 1),  # loses the title step
+    ])
+    conn.execute("ALTER TABLE songs ADD COLUMN keep INTEGER")
+    apply_dedupe(conn)
+    assert _keep_map(conn) == {1: 1, 2: 1, 3: 0}
+    assert conn.execute("SELECT count(*) FROM songs WHERE keep IS NULL").fetchone()[0] == 0
