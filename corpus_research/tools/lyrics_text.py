@@ -87,18 +87,26 @@ def text_sha1(lines):
     return hashlib.sha1("\n".join(normalised).encode("utf-8")).hexdigest()
 
 
-def apply_dedupe(conn):
+def apply_dedupe(conn, batch_size=5000):
     """Set songs.keep by the two-step rule over strict=1 rows.
 
     Step 1: per (artist_key, title_key), keep one row preferring has_synced=1,
     then larger n_lines, then smaller track_id. Step 2: among step-1 survivors,
-    per text_sha1 keep the smallest track_id. Adds the keep column if missing.
+    per text_sha1 keep the smallest track_id.
+
+    Space-conscious for a large table: the keep column is added with DEFAULT 0
+    (metadata only, no row rewrite), and only survivors are updated, in
+    committed batches, so the rewrite never needs the whole table's worth of
+    free space at once.
     """
     columns = {row[1] for row in conn.execute("PRAGMA table_info(songs)")}
     if "keep" not in columns:
-        conn.execute("ALTER TABLE songs ADD COLUMN keep INTEGER")
-    conn.execute("UPDATE songs SET keep = 0")
+        conn.execute("ALTER TABLE songs ADD COLUMN keep INTEGER DEFAULT 0")
+    else:
+        conn.execute("UPDATE songs SET keep = 0 WHERE keep <> 0")
+    conn.commit()
     conn.execute("DROP TABLE IF EXISTS temp._dedupe_step1")
+    conn.execute("DROP TABLE IF EXISTS temp._dedupe_survivors")
     conn.execute(
         """
         CREATE TEMP TABLE _dedupe_step1 AS
@@ -115,16 +123,33 @@ def apply_dedupe(conn):
     )
     conn.execute(
         """
-        UPDATE songs SET keep = 1 WHERE track_id IN (
-            SELECT track_id FROM (
-                SELECT track_id,
-                       ROW_NUMBER() OVER (
-                           PARTITION BY text_sha1 ORDER BY track_id ASC
-                       ) AS rn
-                FROM _dedupe_step1
-            ) WHERE rn = 1
-        )
+        CREATE TEMP TABLE _dedupe_survivors AS
+        SELECT track_id FROM (
+            SELECT track_id,
+                   ROW_NUMBER() OVER (
+                       PARTITION BY text_sha1 ORDER BY track_id ASC
+                   ) AS rn
+            FROM _dedupe_step1
+        ) WHERE rn = 1
         """
     )
+    conn.commit()
+    last = -(2 ** 62)
+    while True:
+        ids = [
+            row[0] for row in conn.execute(
+                "SELECT track_id FROM _dedupe_survivors "
+                "WHERE track_id > ? ORDER BY track_id LIMIT ?",
+                (last, batch_size),
+            )
+        ]
+        if not ids:
+            break
+        conn.executemany(
+            "UPDATE songs SET keep = 1 WHERE track_id = ?", [(i,) for i in ids]
+        )
+        conn.commit()
+        last = ids[-1]
     conn.execute("DROP TABLE _dedupe_step1")
+    conn.execute("DROP TABLE _dedupe_survivors")
     conn.commit()
