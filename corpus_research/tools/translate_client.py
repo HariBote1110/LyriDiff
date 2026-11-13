@@ -8,6 +8,7 @@ to the output file. Resumable: songs already present with error == null are skip
 import argparse
 import json
 import os
+import re
 import socket
 import sys
 import threading
@@ -23,8 +24,14 @@ sys.path.insert(0, str(HERE.parents[1] / "teacher_research" / "tools"))
 from prompt import build_messages  # noqa: E402
 
 RETRY_DELAY_S = 5.0
+RETRY_429_BASE_S = 5.0
+RETRY_429_CAP_S = 60.0
+RETRY_AFTER_CAP_S = 120.0
+DEFAULT_ENDPOINT_PATH = "/v1/chat/completions"
 ERROR_BODY_CHARS = 500
 PROGRESS_EVERY = 25
+THOUGHT_OPEN = "<thought>"
+THOUGHT_BLOCK_RE = re.compile(r"<thought>(.*?)</thought>", re.DOTALL)
 
 
 def load_done(path):
@@ -58,21 +65,68 @@ def build_body(model, lines, max_tokens, extra_body):
     return body
 
 
+def read_api_key(path):
+    with open(os.path.expanduser(path), encoding="utf-8") as f:
+        key = f.read().strip()
+    if not key:
+        raise ValueError("API key file is empty")
+    return key
+
+
+def build_headers(api_key):
+    headers = {"Content-Type": "application/json"}
+    if api_key:
+        headers["Authorization"] = f"Bearer {api_key}"
+    return headers
+
+
+def parse_retry_after(value):
+    if value is None:
+        return None
+    try:
+        secs = float(value)
+    except (TypeError, ValueError):
+        return None
+    if secs != secs or secs < 0:
+        return None
+    return secs
+
+
+def wait_429(k, retry_after):
+    if retry_after is not None:
+        return min(retry_after, RETRY_AFTER_CAP_S)
+    return min(RETRY_429_BASE_S * 2 ** k, RETRY_429_CAP_S)
+
+
 class HttpStatusError(Exception):
-    def __init__(self, code, text):
+    def __init__(self, code, text, retry_after=None):
         super().__init__(f"HTTP {code}: {text[:ERROR_BODY_CHARS]}")
         self.code = code
+        self.retry_after = retry_after
 
 
-def post_once(url, body, timeout):
+def post_once(url, body, timeout, headers=None):
     data = json.dumps(body, ensure_ascii=False).encode("utf-8")
-    req = urllib.request.Request(url, data=data, headers={"Content-Type": "application/json"}, method="POST")
+    req = urllib.request.Request(url, data=data, headers=headers or build_headers(None), method="POST")
     try:
         with urllib.request.urlopen(req, timeout=timeout) as resp:
             return json.loads(resp.read().decode("utf-8"))
     except urllib.error.HTTPError as exc:
         text = exc.read().decode("utf-8", errors="replace")
-        raise HttpStatusError(exc.code, text)
+        retry_after = parse_retry_after(exc.headers.get("Retry-After")) if exc.headers else None
+        raise HttpStatusError(exc.code, text, retry_after=retry_after)
+
+
+def split_thought(content):
+    if THOUGHT_OPEN not in content:
+        return content, ""
+    thoughts = THOUGHT_BLOCK_RE.findall(content)
+    rest = THOUGHT_BLOCK_RE.sub("", content)
+    open_at = rest.find(THOUGHT_OPEN)
+    if open_at != -1:
+        thoughts.append(rest[open_at + len(THOUGHT_OPEN):])
+        rest = rest[:open_at]
+    return rest.strip(), "\n".join(thoughts)
 
 
 def is_retryable(exc):
@@ -87,44 +141,63 @@ def parse_success(payload):
     choice = (payload.get("choices") or [{}])[0]
     message = choice.get("message") or {}
     usage = payload.get("usage") or {}
+    content = message.get("content") or ""
+    answer, thought = split_thought(content)
     return {
-        "raw_response": message.get("content") or "",
-        "reasoning_content": message.get("reasoning_content") or "",
+        "raw_response": answer,
+        "reasoning_content": message.get("reasoning_content") or thought,
+        "thought_in_content": THOUGHT_OPEN in content,
         "finish_reason": choice.get("finish_reason"),
         "prompt_tokens": usage.get("prompt_tokens"),
         "completion_tokens": usage.get("completion_tokens"),
+        "total_tokens": usage.get("total_tokens"),
         "timings": payload.get("timings"),
     }
 
 
-def translate_one(url, song, model, max_tokens, timeout, extra_body):
+def translate_one(url, song, model, max_tokens, timeout, extra_body, api_key=None, max_retries_429=8):
     lines = song["lines"]
     body = build_body(model, lines, max_tokens, extra_body)
+    headers = build_headers(api_key)
     rec = {"id": song["id"], "n_in": len(lines), "start": time.time(), "end": None, "wall_s": None,
-           "raw_response": "", "reasoning_content": "", "finish_reason": None,
-           "prompt_tokens": None, "completion_tokens": None, "timings": None, "error": None}
+           "raw_response": "", "reasoning_content": "", "thought_in_content": False, "finish_reason": None,
+           "prompt_tokens": None, "completion_tokens": None, "total_tokens": None, "timings": None,
+           "attempts": 0, "retries_429": 0, "error": None}
     attempts = 0
+    retries_429 = 0
+    transient_retried = False
     while True:
         attempts += 1
         try:
-            payload = post_once(url, body, timeout)
+            payload = post_once(url, body, timeout, headers)
             rec.update(parse_success(payload))
             rec["error"] = None
             break
         except Exception as exc:  # recorded, never raised
             rec["error"] = f"{type(exc).__name__}: {str(exc)[:ERROR_BODY_CHARS]}"
-            if attempts == 1 and is_retryable(exc):
+            if api_key:
+                rec["error"] = rec["error"].replace(api_key, "[REDACTED]")
+            if isinstance(exc, HttpStatusError) and exc.code == 429 and retries_429 < max_retries_429:
+                time.sleep(wait_429(retries_429, exc.retry_after))
+                retries_429 += 1
+                continue
+            if not transient_retried and is_retryable(exc):
+                transient_retried = True
                 time.sleep(RETRY_DELAY_S)
                 continue
             break
+    rec["attempts"] = attempts
+    rec["retries_429"] = retries_429
     rec["end"] = time.time()
     rec["wall_s"] = rec["end"] - rec["start"]
     return rec
 
 
 def run(base_url, model, input_path, output_path, concurrency=4, limit=None, max_tokens=4096,
-        timeout=600, extra_body=None):
-    url = base_url.rstrip("/") + "/v1/chat/completions"
+        timeout=600, extra_body=None, endpoint_path=DEFAULT_ENDPOINT_PATH, api_key_file=None,
+        max_retries_429=8):
+    url = base_url.rstrip("/") + endpoint_path
+    api_key = read_api_key(api_key_file) if api_key_file else None
     done = load_done(output_path)
     songs = []
     with open(input_path, encoding="utf-8") as f:
@@ -136,18 +209,20 @@ def run(base_url, model, input_path, output_path, concurrency=4, limit=None, max
         pending = pending[:limit]
 
     lock = threading.Lock()
-    counts = {"completed": 0, "ok": 0, "errors": 0, "prompt": 0, "completion": 0,
+    counts = {"completed": 0, "ok": 0, "errors": 0, "prompt": 0, "completion": 0, "retries_429": 0,
               "start": None, "end": None}
     t_run = time.time()
 
     with open(output_path, "a", encoding="utf-8") as out:
         def work(song):
-            rec = translate_one(url, song, model, max_tokens, timeout, extra_body)
+            rec = translate_one(url, song, model, max_tokens, timeout, extra_body, api_key=api_key,
+                                max_retries_429=max_retries_429)
             with lock:
                 out.write(json.dumps(rec, ensure_ascii=False) + "\n")
                 out.flush()
                 os.fsync(out.fileno())
                 counts["completed"] += 1
+                counts["retries_429"] += rec["retries_429"]
                 if rec["error"] is None:
                     counts["ok"] += 1
                     counts["prompt"] += rec["prompt_tokens"] or 0
@@ -171,6 +246,7 @@ def run(base_url, model, input_path, output_path, concurrency=4, limit=None, max
         "total_wall_s": round((counts["end"] - counts["start"]), 1) if counts["start"] is not None else 0.0,
         "prompt_tokens": counts["prompt"],
         "completion_tokens": counts["completion"],
+        "retries_429": counts["retries_429"],
     }
     print(json.dumps(summary), flush=True)
     return summary
@@ -187,12 +263,20 @@ def main(argv=None):
     parser.add_argument("--max-tokens", type=int, default=4096)
     parser.add_argument("--timeout", type=float, default=600)
     parser.add_argument("--extra-body", default=None, help="JSON object merged into the request body")
+    parser.add_argument("--endpoint-path", default=DEFAULT_ENDPOINT_PATH,
+                        help="path appended to --base-url (default: /v1/chat/completions)")
+    parser.add_argument("--api-key-file", default=None,
+                        help="file holding an API key, sent as a Bearer token (never printed or logged)")
+    parser.add_argument("--max-retries-429", type=int, default=8,
+                        help="retries per song on HTTP 429 (default: 8)")
     args = parser.parse_args(argv)
     extra = json.loads(args.extra_body) if args.extra_body else None
     if extra is not None and not isinstance(extra, dict):
         parser.error("--extra-body must be a JSON object")
     run(args.base_url, args.model, args.input, args.output, concurrency=args.concurrency,
-        limit=args.limit, max_tokens=args.max_tokens, timeout=args.timeout, extra_body=extra)
+        limit=args.limit, max_tokens=args.max_tokens, timeout=args.timeout, extra_body=extra,
+        endpoint_path=args.endpoint_path, api_key_file=args.api_key_file,
+        max_retries_429=args.max_retries_429)
 
 
 if __name__ == "__main__":
