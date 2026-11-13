@@ -1,0 +1,38 @@
+{
+  "integrity_check": "ok",
+  "rows": 22223828,
+  "strict_1": 19958548,
+  "keep_1": 2750922,
+  "dup_artist_title_among_keep": 0,
+  "dup_text_sha1_among_keep": 0,
+  "checkpoint": {
+    "chunks_done": 400,
+    "chunks_total": 400,
+    "all_done": true
+  },
+  "checkpoint_vs_sql": {
+    "english_candidates_match": true,
+    "english_strict_match": true
+  },
+  "checkpoint_totals": {
+    "tracks_visited": 34643551,
+    "with_lyrics_row": 34643551,
+    "no_lyrics_row": 0,
+    "instrumental": 3303039,
+    "empty_text": 7473,
+    "has_plain": 31335323,
+    "has_synced": 22120206,
+    "non_empty_songs": 31333039,
+    "english_candidates": 22223828,
+    "english_strict": 19958548
+  },
+  "leak_check": {
+    "sampled_rows": 200,
+    "windows_checked": 116433,
+    "windows_found_in_committed_files": 0,
+    "passed": true
+  },
+  "source_tracks_count": 34643551,
+  "source_count_seconds": 4.4,
+  "tracks_visited_equals_source_count": true
+}
