@@ -7,6 +7,7 @@ to the output file. Resumable: songs already present with error == null are skip
 
 import argparse
 import json
+import math
 import os
 import random
 import re
@@ -35,6 +36,9 @@ ERROR_BODY_CHARS = 500
 PROGRESS_EVERY = 25
 THOUGHT_OPEN = "<thought>"
 THOUGHT_BLOCK_RE = re.compile(r"<thought>(.*?)</thought>", re.DOTALL)
+CHARS_PER_INPUT_TOKEN = 2.5
+GATE_WINDOW_S = 60.0
+GATE_POLL_S = 1.0
 
 
 def load_done(path):
@@ -66,6 +70,12 @@ def build_body(model, lines, max_tokens, extra_body):
     if extra_body:
         body.update(extra_body)
     return body
+
+
+def estimate_input_tokens(body):
+    chars = sum(len(m["content"]) for m in body.get("messages", [])
+                if isinstance(m.get("content"), str))
+    return math.ceil(chars / CHARS_PER_INPUT_TOKEN)
 
 
 def read_api_key(path):
@@ -163,16 +173,79 @@ def parse_success(payload):
     }
 
 
-def request_with_retries(url, body, timeout, api_key=None, max_retries_429=8, max_retries_5xx=1):
+class RequestGate:
+    """Thread-safe pacing and stop conditions, counting every HTTP attempt (failed ones included)."""
+
+    def __init__(self, max_rpm=None, max_input_tpm=None, max_requests=None, stop_on_429=False,
+                 clock=time.monotonic, sleep=time.sleep):
+        if max_rpm is not None and max_rpm <= 0:
+            raise ValueError("max_rpm must be positive")
+        if max_input_tpm is not None and max_input_tpm <= 0:
+            raise ValueError("max_input_tpm must be positive")
+        self.max_rpm = max_rpm
+        self.max_input_tpm = max_input_tpm
+        self.max_requests = max_requests
+        self.stop_on_429 = stop_on_429
+        self.attempts = 0
+        self.stopped = None
+        self._clock = clock
+        self._sleep = sleep
+        self._lock = threading.Lock()
+        self._window = []  # (time, tokens) of granted attempts, oldest first
+
+    def _prune(self, now):
+        while self._window and now - self._window[0][0] >= GATE_WINDOW_S:
+            self._window.pop(0)
+
+    def _admissible(self, tokens):
+        if self.max_rpm is not None and len(self._window) >= self.max_rpm:
+            return False
+        if self._window and self.max_input_tpm is not None:
+            if sum(k for _, k in self._window) + tokens > self.max_input_tpm:
+                return False
+        return True
+
+    def acquire(self, tokens):
+        """Return True when one attempt is granted; False when the gate is closed."""
+        while True:
+            with self._lock:
+                if self.stopped is not None:
+                    return False
+                if self.max_requests is not None and self.attempts >= self.max_requests:
+                    self.stopped = "max_requests"
+                    return False
+                now = self._clock()
+                self._prune(now)
+                if self._admissible(tokens):
+                    self._window.append((now, tokens))
+                    self.attempts += 1
+                    return True
+                wait = self._window[0][0] + GATE_WINDOW_S - now
+            self._sleep(min(wait, GATE_POLL_S))
+
+    def note_status(self, code):
+        if self.stop_on_429 and code == 429:
+            with self._lock:
+                if self.stopped is None:
+                    self.stopped = "429"
+
+
+def request_with_retries(url, body, timeout, api_key=None, max_retries_429=8, max_retries_5xx=1,
+                         gate=None, input_tokens=0):
     """POST body and retry on 429, 5xx and one connection error. Never raises.
 
     Returns {"payload", "error", "attempts", "retries_429", "retries_5xx"}; the error
-    string has the API key redacted.
+    string has the API key redacted. With a gate, every POST (first attempt and each retry)
+    must be admitted by gate.acquire first; a closed gate ends the loop without posting.
     """
     headers = build_headers(api_key)
     out = {"payload": None, "error": None, "attempts": 0, "retries_429": 0, "retries_5xx": 0}
     conn_retried = False
     while True:
+        if gate is not None and not gate.acquire(input_tokens):
+            if out["attempts"] == 0:
+                out["error"] = "NotSent: request gate closed"
+            break
         out["attempts"] += 1
         try:
             out["payload"] = post_once(url, body, timeout, headers)
@@ -182,6 +255,10 @@ def request_with_retries(url, body, timeout, api_key=None, max_retries_429=8, ma
             out["error"] = f"{type(exc).__name__}: {str(exc)[:ERROR_BODY_CHARS]}"
             if api_key:
                 out["error"] = out["error"].replace(api_key, "[REDACTED]")
+            if gate is not None and isinstance(exc, HttpStatusError):
+                gate.note_status(exc.code)
+                if gate.stopped is not None:
+                    break
             retries_429 = out["retries_429"]
             retries_5xx = out["retries_5xx"]
             if isinstance(exc, HttpStatusError) and exc.code == 429 and retries_429 < max_retries_429:
@@ -203,7 +280,7 @@ def request_with_retries(url, body, timeout, api_key=None, max_retries_429=8, ma
 
 
 def translate_one(url, song, model, max_tokens, timeout, extra_body, api_key=None, max_retries_429=8,
-                  max_retries_5xx=1):
+                  max_retries_5xx=1, gate=None):
     lines = song["lines"]
     body = build_body(model, lines, max_tokens, extra_body)
     rec = {"id": song["id"], "n_in": len(lines), "start": time.time(), "end": None, "wall_s": None,
@@ -211,7 +288,8 @@ def translate_one(url, song, model, max_tokens, timeout, extra_body, api_key=Non
            "prompt_tokens": None, "completion_tokens": None, "total_tokens": None, "timings": None,
            "attempts": 0, "retries_429": 0, "retries_5xx": 0, "error": None}
     res = request_with_retries(url, body, timeout, api_key=api_key, max_retries_429=max_retries_429,
-                               max_retries_5xx=max_retries_5xx)
+                               max_retries_5xx=max_retries_5xx, gate=gate,
+                               input_tokens=estimate_input_tokens(body))
     if res["payload"] is not None:
         rec.update(parse_success(res["payload"]))
     rec["error"] = res["error"]
@@ -225,7 +303,8 @@ def translate_one(url, song, model, max_tokens, timeout, extra_body, api_key=Non
 
 def run(base_url, model, input_path, output_path, concurrency=4, limit=None, max_tokens=4096,
         timeout=600, extra_body=None, endpoint_path=DEFAULT_ENDPOINT_PATH, api_key_file=None,
-        max_retries_429=8, max_retries_5xx=1):
+        max_retries_429=8, max_retries_5xx=1, max_rpm=None, max_input_tpm=None, max_requests=None,
+        stop_on_429=False):
     url = base_url.rstrip("/") + endpoint_path
     api_key = read_api_key(api_key_file) if api_key_file else None
     done = load_done(output_path)
@@ -238,16 +317,26 @@ def run(base_url, model, input_path, output_path, concurrency=4, limit=None, max
     if limit is not None:
         pending = pending[:limit]
 
+    gate = None
+    if any(v is not None for v in (max_rpm, max_input_tpm, max_requests)) or stop_on_429:
+        gate = RequestGate(max_rpm=max_rpm, max_input_tpm=max_input_tpm, max_requests=max_requests,
+                           stop_on_429=stop_on_429)
+
     lock = threading.Lock()
     counts = {"completed": 0, "ok": 0, "errors": 0, "prompt": 0, "completion": 0, "retries_429": 0,
-              "retries_5xx": 0, "start": None, "end": None}
+              "retries_5xx": 0, "http_attempts": 0, "not_sent": 0, "start": None, "end": None}
     t_run = time.time()
 
     with open(output_path, "a", encoding="utf-8") as out:
         def work(song):
             rec = translate_one(url, song, model, max_tokens, timeout, extra_body, api_key=api_key,
-                                max_retries_429=max_retries_429, max_retries_5xx=max_retries_5xx)
+                                max_retries_429=max_retries_429, max_retries_5xx=max_retries_5xx,
+                                gate=gate)
             with lock:
+                counts["http_attempts"] += rec["attempts"]
+                if rec["attempts"] == 0:
+                    counts["not_sent"] += 1
+                    return
                 out.write(json.dumps(rec, ensure_ascii=False) + "\n")
                 out.flush()
                 os.fsync(out.fileno())
@@ -279,6 +368,9 @@ def run(base_url, model, input_path, output_path, concurrency=4, limit=None, max
         "completion_tokens": counts["completion"],
         "retries_429": counts["retries_429"],
         "retries_5xx": counts["retries_5xx"],
+        "http_attempts": counts["http_attempts"],
+        "not_sent": counts["not_sent"],
+        "stopped": gate.stopped if gate is not None else None,
     }
     print(json.dumps(summary), flush=True)
     return summary
@@ -303,15 +395,32 @@ def main(argv=None):
                         help="retries per song on HTTP 429 (default: 8)")
     parser.add_argument("--max-retries-5xx", type=int, default=1,
                         help="retries per song on HTTP 5xx with exponential back-off (default: 1)")
+    parser.add_argument("--max-rpm", type=float, default=None,
+                        help="max HTTP attempts per 60 s, counting failed attempts and retries (default: off)")
+    parser.add_argument("--max-input-tpm", type=int, default=None,
+                        help="max estimated input tokens per 60 s over HTTP attempts (default: off)")
+    parser.add_argument("--max-requests", type=int, default=None,
+                        help="stop after this many HTTP attempts in total (default: off)")
+    parser.add_argument("--stop-on-429", action="store_true",
+                        help="stop the run at the first HTTP 429 and exit with status 3")
     args = parser.parse_args(argv)
+    if args.max_rpm is not None and args.max_rpm <= 0:
+        parser.error("--max-rpm must be positive")
+    if args.max_input_tpm is not None and args.max_input_tpm <= 0:
+        parser.error("--max-input-tpm must be positive")
+    if args.max_requests is not None and args.max_requests < 0:
+        parser.error("--max-requests must not be negative")
     extra = json.loads(args.extra_body) if args.extra_body else None
     if extra is not None and not isinstance(extra, dict):
         parser.error("--extra-body must be a JSON object")
-    run(args.base_url, args.model, args.input, args.output, concurrency=args.concurrency,
-        limit=args.limit, max_tokens=args.max_tokens, timeout=args.timeout, extra_body=extra,
-        endpoint_path=args.endpoint_path, api_key_file=args.api_key_file,
-        max_retries_429=args.max_retries_429, max_retries_5xx=args.max_retries_5xx)
+    summary = run(args.base_url, args.model, args.input, args.output, concurrency=args.concurrency,
+                  limit=args.limit, max_tokens=args.max_tokens, timeout=args.timeout, extra_body=extra,
+                  endpoint_path=args.endpoint_path, api_key_file=args.api_key_file,
+                  max_retries_429=args.max_retries_429, max_retries_5xx=args.max_retries_5xx,
+                  max_rpm=args.max_rpm, max_input_tpm=args.max_input_tpm,
+                  max_requests=args.max_requests, stop_on_429=args.stop_on_429)
+    return 3 if summary["stopped"] == "429" else 0
 
 
 if __name__ == "__main__":
-    main()
+    sys.exit(main())
