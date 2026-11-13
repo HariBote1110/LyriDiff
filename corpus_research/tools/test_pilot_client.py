@@ -409,3 +409,211 @@ def test_5xx_back_off_waits_grow_exponentially(server, tmp_path, monkeypatch):
     tc.run(server, "m", str(inp), str(out), concurrency=1, limit=None, max_tokens=50, timeout=10,
            extra_body=None, max_retries_5xx=5)
     assert waits == [2.0, 4.0, 8.0]
+
+
+# --- request pacing and stop conditions (fake clock and fake post_once only) ---
+
+class FakeClock:
+    def __init__(self, start=1000.0):
+        self.now = start
+        self.slept = []
+
+    def __call__(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.slept.append(seconds)
+        self.now += seconds
+
+
+def test_estimate_input_tokens_divides_content_chars_by_2_5_rounding_up():
+    body = {"messages": [{"role": "system", "content": "abcde"}, {"role": "user", "content": "abcdef"}]}
+    assert tc.estimate_input_tokens(body) == 5  # 11 chars / 2.5 = 4.4 -> 5
+    assert tc.estimate_input_tokens({"messages": [{"role": "user", "content": "abcde"}]}) == 2
+
+
+def test_gate_grants_up_to_max_rpm_then_waits_for_window_to_free():
+    clock = FakeClock()
+    gate = tc.RequestGate(max_rpm=2, clock=clock, sleep=clock.sleep)
+    assert gate.acquire(1) is True
+    assert gate.acquire(1) is True
+    assert clock.now == 1000.0
+    assert gate.acquire(1) is True
+    assert clock.now >= 1060.0
+    assert gate.attempts == 3
+    assert gate.stopped is None
+
+
+def test_gate_respects_max_input_tpm_over_the_window():
+    clock = FakeClock()
+    gate = tc.RequestGate(max_input_tpm=10, clock=clock, sleep=clock.sleep)
+    assert gate.acquire(6) is True
+    assert gate.acquire(5) is True  # 11 > 10: must wait for the first grant to leave the window
+    assert clock.now >= 1060.0
+    assert gate.attempts == 2
+
+
+def test_gate_grants_oversized_request_on_empty_window():
+    clock = FakeClock()
+    gate = tc.RequestGate(max_input_tpm=10, clock=clock, sleep=clock.sleep)
+    assert gate.acquire(25) is True
+    assert clock.now == 1000.0
+    assert gate.attempts == 1
+
+
+def test_gate_max_requests_closes_and_sets_stopped():
+    clock = FakeClock()
+    gate = tc.RequestGate(max_requests=2, clock=clock, sleep=clock.sleep)
+    assert gate.acquire(1) is True
+    assert gate.acquire(1) is True
+    assert gate.acquire(1) is False
+    assert gate.stopped == "max_requests"
+    assert gate.attempts == 2
+
+
+def test_gate_stop_on_429_closes_only_on_429():
+    clock = FakeClock()
+    gate = tc.RequestGate(stop_on_429=True, clock=clock, sleep=clock.sleep)
+    assert gate.acquire(1) is True
+    gate.note_status(500)
+    assert gate.stopped is None
+    gate.note_status(429)
+    assert gate.stopped == "429"
+    assert gate.acquire(1) is False
+
+
+def test_gate_without_stop_on_429_ignores_429():
+    gate = tc.RequestGate()
+    gate.note_status(429)
+    assert gate.stopped is None
+
+
+def test_gate_returns_false_when_stopped_during_wait():
+    clock = FakeClock()
+
+    def sleep_then_429(seconds):
+        clock.sleep(seconds)
+        gate.note_status(429)
+
+    gate = tc.RequestGate(max_rpm=1, stop_on_429=True, clock=clock, sleep=sleep_then_429)
+    assert gate.acquire(1) is True
+    assert gate.acquire(1) is False
+    assert gate.attempts == 1
+
+
+def test_request_with_retries_counts_each_retry_against_gate(monkeypatch):
+    monkeypatch.setattr(tc.time, "sleep", lambda s: None)
+    monkeypatch.setattr(tc, "RETRY_5XX_BASE_S", 0.001)
+    monkeypatch.setattr(tc, "RETRY_5XX_CAP_S", 0.01)
+    calls = []
+
+    def fake_post(url, body, timeout, headers=None):
+        calls.append(1)
+        if len(calls) < 3:
+            raise tc.HttpStatusError(500, "boom")
+        return {"choices": []}
+
+    monkeypatch.setattr(tc, "post_once", fake_post)
+    clock = FakeClock()
+    gate = tc.RequestGate(clock=clock, sleep=clock.sleep)
+    out = tc.request_with_retries("http://x", {}, 10, max_retries_5xx=5, gate=gate, input_tokens=3)
+    assert out["error"] is None
+    assert out["attempts"] == 3
+    assert gate.attempts == 3
+
+
+def test_request_with_retries_stops_retrying_when_gate_closes(monkeypatch):
+    monkeypatch.setattr(tc.time, "sleep", lambda s: None)
+    monkeypatch.setattr(tc, "RETRY_5XX_BASE_S", 0.001)
+    monkeypatch.setattr(tc, "RETRY_5XX_CAP_S", 0.01)
+    calls = []
+
+    def fake_post(url, body, timeout, headers=None):
+        calls.append(1)
+        raise tc.HttpStatusError(500, "boom")
+
+    monkeypatch.setattr(tc, "post_once", fake_post)
+    gate = tc.RequestGate(max_requests=2)
+    out = tc.request_with_retries("http://x", {}, 10, max_retries_5xx=5, gate=gate)
+    assert len(calls) == 2
+    assert out["attempts"] == 2
+    assert out["error"].startswith("HttpStatusError: HTTP 500")
+
+
+def test_request_with_retries_never_posts_when_gate_is_closed(monkeypatch):
+    calls = []
+    monkeypatch.setattr(tc, "post_once", lambda *a, **k: calls.append(1))
+    gate = tc.RequestGate(max_requests=0)
+    out = tc.request_with_retries("http://x", {}, 10, gate=gate)
+    assert calls == []
+    assert out["attempts"] == 0
+    assert out["error"] == "NotSent: request gate closed"
+
+
+def test_request_with_retries_stops_after_429_when_gate_stops_on_429(monkeypatch):
+    waits = []
+    monkeypatch.setattr(tc.time, "sleep", lambda s: waits.append(s))
+    calls = []
+
+    def fake_post(url, body, timeout, headers=None):
+        calls.append(1)
+        raise tc.HttpStatusError(429, "rate limited")
+
+    monkeypatch.setattr(tc, "post_once", fake_post)
+    gate = tc.RequestGate(stop_on_429=True)
+    out = tc.request_with_retries("http://x", {}, 10, gate=gate)
+    assert len(calls) == 1
+    assert waits == []
+    assert out["error"].startswith("HttpStatusError: HTTP 429")
+
+
+def test_run_max_requests_writes_only_sent_songs(server, tmp_path):
+    inp, out = tmp_path / "in.jsonl", tmp_path / "out.jsonl"
+    write_input(inp, [song(i) for i in range(1, 6)])
+    summary = tc.run(server, "m", str(inp), str(out), concurrency=1, limit=None, max_tokens=50, timeout=10,
+                     extra_body=None, max_requests=2)
+    assert [r["id"] for r in read_out(out)] == [1, 2]
+    assert summary["http_attempts"] == 2
+    assert summary["not_sent"] == 3
+    assert summary["errors"] == 0
+    assert summary["stopped"] == "max_requests"
+    assert len(FakeHandler.hits) == 2
+
+
+def test_run_stop_on_429_stops_and_main_returns_3(server, tmp_path):
+    inp, out = tmp_path / "in.jsonl", tmp_path / "out.jsonl"
+    write_input(inp, [song(1, tag="__RATE429_ALWAYS__"), song(2), song(3)])
+    summary = tc.run(server, "m", str(inp), str(out), concurrency=1, limit=None, max_tokens=50, timeout=10,
+                     extra_body=None, stop_on_429=True)
+    assert summary["stopped"] == "429"
+    assert summary["http_attempts"] == 1
+    assert summary["not_sent"] == 2
+    assert [r["id"] for r in read_out(out)] == [1]
+    assert len(FakeHandler.hits) == 1
+
+
+def test_main_exit_code_is_3_on_429_stop(server, tmp_path):
+    inp, out = tmp_path / "in.jsonl", tmp_path / "out.jsonl"
+    write_input(inp, [song(1, tag="__RATE429_ALWAYS__"), song(2)])
+    code = tc.main(["--base-url", server, "--model", "m", "--input", str(inp), "--output", str(out),
+                    "--concurrency", "1", "--stop-on-429"])
+    assert code == 3
+
+
+def test_run_without_new_options_reports_defaults(server, tmp_path):
+    inp, out = tmp_path / "in.jsonl", tmp_path / "out.jsonl"
+    write_input(inp, [song(1), song(2)])
+    summary = tc.run(server, "m", str(inp), str(out), concurrency=1, limit=None, max_tokens=50, timeout=10,
+                     extra_body=None)
+    assert summary["http_attempts"] == 2
+    assert summary["not_sent"] == 0
+    assert summary["stopped"] is None
+    assert len(read_out(out)) == 2
+
+
+def test_main_exit_code_is_0_without_429_stop(server, tmp_path):
+    inp, out = tmp_path / "in.jsonl", tmp_path / "out.jsonl"
+    write_input(inp, [song(1)])
+    code = tc.main(["--base-url", server, "--model", "m", "--input", str(inp), "--output", str(out),
+                    "--concurrency", "1"])
+    assert code == 0
