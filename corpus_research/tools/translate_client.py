@@ -8,6 +8,7 @@ to the output file. Resumable: songs already present with error == null are skip
 import argparse
 import json
 import os
+import random
 import re
 import socket
 import sys
@@ -27,6 +28,8 @@ RETRY_DELAY_S = 5.0
 RETRY_429_BASE_S = 5.0
 RETRY_429_CAP_S = 60.0
 RETRY_AFTER_CAP_S = 120.0
+RETRY_5XX_BASE_S = 2.0
+RETRY_5XX_CAP_S = 30.0
 DEFAULT_ENDPOINT_PATH = "/v1/chat/completions"
 ERROR_BODY_CHARS = 500
 PROGRESS_EVERY = 25
@@ -98,6 +101,11 @@ def wait_429(k, retry_after):
     return min(RETRY_429_BASE_S * 2 ** k, RETRY_429_CAP_S)
 
 
+def wait_5xx(k):
+    base = min(RETRY_5XX_BASE_S * 2 ** k, RETRY_5XX_CAP_S)
+    return base + random.uniform(0.0, 1.0) * RETRY_5XX_BASE_S / 2
+
+
 class HttpStatusError(Exception):
     def __init__(self, code, text, retry_after=None):
         super().__init__(f"HTTP {code}: {text[:ERROR_BODY_CHARS]}")
@@ -155,17 +163,19 @@ def parse_success(payload):
     }
 
 
-def translate_one(url, song, model, max_tokens, timeout, extra_body, api_key=None, max_retries_429=8):
+def translate_one(url, song, model, max_tokens, timeout, extra_body, api_key=None, max_retries_429=8,
+                  max_retries_5xx=1):
     lines = song["lines"]
     body = build_body(model, lines, max_tokens, extra_body)
     headers = build_headers(api_key)
     rec = {"id": song["id"], "n_in": len(lines), "start": time.time(), "end": None, "wall_s": None,
            "raw_response": "", "reasoning_content": "", "thought_in_content": False, "finish_reason": None,
            "prompt_tokens": None, "completion_tokens": None, "total_tokens": None, "timings": None,
-           "attempts": 0, "retries_429": 0, "error": None}
+           "attempts": 0, "retries_429": 0, "retries_5xx": 0, "error": None}
     attempts = 0
     retries_429 = 0
-    transient_retried = False
+    retries_5xx = 0
+    conn_retried = False
     while True:
         attempts += 1
         try:
@@ -181,13 +191,20 @@ def translate_one(url, song, model, max_tokens, timeout, extra_body, api_key=Non
                 time.sleep(wait_429(retries_429, exc.retry_after))
                 retries_429 += 1
                 continue
-            if not transient_retried and is_retryable(exc):
-                transient_retried = True
+            if isinstance(exc, HttpStatusError) and exc.code >= 500:
+                if retries_5xx < max_retries_5xx:
+                    time.sleep(RETRY_DELAY_S if max_retries_5xx <= 1 else wait_5xx(retries_5xx))
+                    retries_5xx += 1
+                    continue
+                break
+            if not conn_retried and is_retryable(exc):
+                conn_retried = True
                 time.sleep(RETRY_DELAY_S)
                 continue
             break
     rec["attempts"] = attempts
     rec["retries_429"] = retries_429
+    rec["retries_5xx"] = retries_5xx
     rec["end"] = time.time()
     rec["wall_s"] = rec["end"] - rec["start"]
     return rec
@@ -195,7 +212,7 @@ def translate_one(url, song, model, max_tokens, timeout, extra_body, api_key=Non
 
 def run(base_url, model, input_path, output_path, concurrency=4, limit=None, max_tokens=4096,
         timeout=600, extra_body=None, endpoint_path=DEFAULT_ENDPOINT_PATH, api_key_file=None,
-        max_retries_429=8):
+        max_retries_429=8, max_retries_5xx=1):
     url = base_url.rstrip("/") + endpoint_path
     api_key = read_api_key(api_key_file) if api_key_file else None
     done = load_done(output_path)
@@ -210,19 +227,20 @@ def run(base_url, model, input_path, output_path, concurrency=4, limit=None, max
 
     lock = threading.Lock()
     counts = {"completed": 0, "ok": 0, "errors": 0, "prompt": 0, "completion": 0, "retries_429": 0,
-              "start": None, "end": None}
+              "retries_5xx": 0, "start": None, "end": None}
     t_run = time.time()
 
     with open(output_path, "a", encoding="utf-8") as out:
         def work(song):
             rec = translate_one(url, song, model, max_tokens, timeout, extra_body, api_key=api_key,
-                                max_retries_429=max_retries_429)
+                                max_retries_429=max_retries_429, max_retries_5xx=max_retries_5xx)
             with lock:
                 out.write(json.dumps(rec, ensure_ascii=False) + "\n")
                 out.flush()
                 os.fsync(out.fileno())
                 counts["completed"] += 1
                 counts["retries_429"] += rec["retries_429"]
+                counts["retries_5xx"] += rec["retries_5xx"]
                 if rec["error"] is None:
                     counts["ok"] += 1
                     counts["prompt"] += rec["prompt_tokens"] or 0
@@ -247,6 +265,7 @@ def run(base_url, model, input_path, output_path, concurrency=4, limit=None, max
         "prompt_tokens": counts["prompt"],
         "completion_tokens": counts["completion"],
         "retries_429": counts["retries_429"],
+        "retries_5xx": counts["retries_5xx"],
     }
     print(json.dumps(summary), flush=True)
     return summary
@@ -269,6 +288,8 @@ def main(argv=None):
                         help="file holding an API key, sent as a Bearer token (never printed or logged)")
     parser.add_argument("--max-retries-429", type=int, default=8,
                         help="retries per song on HTTP 429 (default: 8)")
+    parser.add_argument("--max-retries-5xx", type=int, default=1,
+                        help="retries per song on HTTP 5xx with exponential back-off (default: 1)")
     args = parser.parse_args(argv)
     extra = json.loads(args.extra_body) if args.extra_body else None
     if extra is not None and not isinstance(extra, dict):
@@ -276,7 +297,7 @@ def main(argv=None):
     run(args.base_url, args.model, args.input, args.output, concurrency=args.concurrency,
         limit=args.limit, max_tokens=args.max_tokens, timeout=args.timeout, extra_body=extra,
         endpoint_path=args.endpoint_path, api_key_file=args.api_key_file,
-        max_retries_429=args.max_retries_429)
+        max_retries_429=args.max_retries_429, max_retries_5xx=args.max_retries_5xx)
 
 
 if __name__ == "__main__":
