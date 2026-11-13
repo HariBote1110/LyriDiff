@@ -11,6 +11,7 @@ import argparse
 import hashlib
 import json
 import os
+import re
 import sys
 import threading
 import time
@@ -29,6 +30,7 @@ PROGRESS_EVERY = 25
 CHOICE_KEYS = ("accuracy", "naturalness", "tone", "overall")
 COUNT_KEYS = ("errors_a", "errors_b", "softened_a", "softened_b")
 CHOICES = ("A", "B", "tie")
+INTEGER_TEXT = re.compile(r"[0-9]+")
 
 SYSTEM_PROMPT = (
     "You are an expert evaluator of English-to-Japanese song lyric translation. "
@@ -142,6 +144,11 @@ def parse_verdict(text):
         out[key] = value
     for key in COUNT_KEYS:
         value = obj.get(key)
+        if isinstance(value, str):
+            text = value.strip()
+            if not INTEGER_TEXT.fullmatch(text):
+                return None
+            value = int(text)
         if isinstance(value, bool) or not isinstance(value, (int, float)):
             return None
         if isinstance(value, float):
@@ -184,6 +191,17 @@ def load_done(path):
         if rec.get("error") is None and rec.get("verdict") is not None:
             done.add(rec["id"])
     return done
+
+
+def load_unparsed_counts(path):
+    """Per song id, how many records in the output file hold no verdict and no error."""
+    counts = {}
+    if not os.path.exists(path):
+        return counts
+    for rec in read_jsonl(path):
+        if rec.get("error") is None and rec.get("verdict") is None:
+            counts[rec["id"]] = counts.get(rec["id"], 0) + 1
+    return counts
 
 
 def judge_one(url, pair, *, seed, swap, label_a, label_b, model, max_tokens, timeout, extra_body,
@@ -233,11 +251,16 @@ def judge_one(url, pair, *, seed, swap, label_a, label_b, model, max_tokens, tim
 def run(base_url, model, songs_path, label_a, path_a, label_b, path_b, output_path, seed=0, swap=False,
         concurrency=2, limit=None, max_tokens=8192, timeout=300, extra_body=None,
         endpoint_path=DEFAULT_ENDPOINT_PATH, api_key_file=None, max_retries_429=8, max_retries_5xx=8,
-        max_parse_retries=1):
+        max_parse_retries=1, max_unparsed_per_id=0):
     url = base_url.rstrip("/") + endpoint_path
     api_key = tc.read_api_key(api_key_file) if api_key_file else None
     done = load_done(output_path)
-    pairs = [p for p in load_pairs(songs_path, path_a, path_b, label_a, label_b) if p["id"] not in done]
+    pending = [p for p in load_pairs(songs_path, path_a, path_b, label_a, label_b) if p["id"] not in done]
+    skipped_ids = set()
+    if max_unparsed_per_id > 0:
+        unparsed = load_unparsed_counts(output_path)
+        skipped_ids = {p["id"] for p in pending if unparsed.get(p["id"], 0) >= max_unparsed_per_id}
+    pairs = [p for p in pending if p["id"] not in skipped_ids]
     if limit is not None:
         pairs = pairs[:limit]
 
@@ -287,6 +310,7 @@ def run(base_url, model, songs_path, label_a, path_a, label_b, path_b, output_pa
         "total_wall_s": round(counts["end"] - counts["start"], 1) if counts["start"] is not None else 0.0,
         "prompt_tokens": counts["prompt"],
         "completion_tokens": counts["completion"],
+        "skipped_unparsed": len(skipped_ids),
     }
     print(json.dumps(summary), flush=True)
     return summary
@@ -314,6 +338,9 @@ def main(argv=None):
     parser.add_argument("--max-retries-5xx", type=int, default=8)
     parser.add_argument("--max-parse-retries", type=int, default=1,
                         help="extra requests per song when the verdict cannot be parsed (default: 1)")
+    parser.add_argument("--max-unparsed-per-id", type=int, default=0,
+                        help="skip a song once this many unparsed records exist for it in the output "
+                             "(default: 0 = disabled)")
     parser.add_argument("--extra-body", default=None, help="JSON object merged into the request body")
     args = parser.parse_args(argv)
     try:
@@ -331,7 +358,7 @@ def main(argv=None):
         max_tokens=args.max_tokens, timeout=args.timeout, extra_body=extra,
         endpoint_path=args.endpoint_path, api_key_file=args.api_key_file,
         max_retries_429=args.max_retries_429, max_retries_5xx=args.max_retries_5xx,
-        max_parse_retries=args.max_parse_retries)
+        max_parse_retries=args.max_parse_retries, max_unparsed_per_id=args.max_unparsed_per_id)
 
 
 if __name__ == "__main__":
