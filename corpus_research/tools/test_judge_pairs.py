@@ -114,7 +114,7 @@ RECORD_KEYS = {"id", "explicit", "shown_a", "shown_b", "swap", "seed", "verdict"
                "raw_response", "finish_reason", "prompt_tokens", "completion_tokens", "total_tokens",
                "attempts", "retries_429", "retries_5xx", "parse_retries", "start", "end", "wall_s", "error"}
 SUMMARY_KEYS = {"attempted", "ok", "no_verdict", "errors", "retries_429", "retries_5xx",
-                "total_wall_s", "prompt_tokens", "completion_tokens"}
+                "total_wall_s", "prompt_tokens", "completion_tokens", "skipped_unparsed"}
 
 
 def songs_row(i, lines, explicit=0):
@@ -252,7 +252,6 @@ def test_parse_verdict_rejects_bad_values_and_accepts_integral_floats():
     assert jp.parse_verdict(txt(errors_a=-1)) is None
     assert jp.parse_verdict(txt(softened_b=1.5)) is None
     assert jp.parse_verdict(txt(errors_b=True)) is None
-    assert jp.parse_verdict(txt(errors_b="1")) is None
     missing = dict(VERDICT)
     del missing["tone"]
     assert jp.parse_verdict(json.dumps(missing)) is None
@@ -260,6 +259,62 @@ def test_parse_verdict_rejects_bad_values_and_accepts_integral_floats():
     assert jp.parse_verdict("{not json}") is None
     ok = jp.parse_verdict(txt(softened_b=2.0))
     assert ok["softened_b"] == 2 and isinstance(ok["softened_b"], int)
+
+
+def test_parse_verdict_accepts_integer_strings_for_counts():
+    text = json.dumps({**VERDICT, "errors_a": "3", "errors_b": "0", "softened_a": "0", "softened_b": " 1 "})
+    out = jp.parse_verdict(text)
+    assert out["errors_a"] == 3 and out["errors_b"] == 0
+    assert out["softened_a"] == 0 and out["softened_b"] == 1
+    assert all(isinstance(out[k], int) for k in jp.COUNT_KEYS)
+
+
+@pytest.mark.parametrize("bad", ["two", "", "-1", "1.5", "+1", "1e2", True])
+def test_parse_verdict_rejects_non_integer_strings_for_counts(bad):
+    assert jp.parse_verdict(json.dumps({**VERDICT, "errors_a": bad})) is None
+
+
+def test_load_unparsed_counts_counts_only_parse_failures(tmp_path):
+    p = tmp_path / "o.jsonl"
+    write_jsonl(p, [
+        {"id": 1, "error": None, "verdict": VERDICT},               # ok: not counted
+        {"id": 2, "error": None, "verdict": None},                  # parse failure
+        {"id": 2, "error": None, "verdict": None},                  # parse failure
+        {"id": 3, "error": "HttpStatusError: HTTP 500", "verdict": None},  # HTTP error: not counted
+        {"id": 4, "error": None, "verdict": None},                  # parse failure
+    ])
+    assert jp.load_unparsed_counts(str(p)) == {2: 2, 4: 1}
+    assert jp.load_unparsed_counts(str(tmp_path / "missing.jsonl")) == {}
+
+
+def test_run_skips_ids_with_too_many_unparsed_records(make_server, tmp_path):
+    url, rec = make_server(lambda body, i: (200, chat_payload(VERDICT_TEXT)))
+    inputs = make_inputs(tmp_path, [1, 2])
+    out = tmp_path / "o.jsonl"
+    write_jsonl(out, [
+        {"id": 2, "error": None, "verdict": None},
+        {"id": 2, "error": None, "verdict": None},
+    ])
+    summary = run_judge(url, inputs, out, max_unparsed_per_id=2)
+    assert summary["skipped_unparsed"] == 1
+    assert summary["attempted"] == 1 and summary["ok"] == 1
+    new_ids = [r["id"] for r in read_jsonl(out)[2:]]
+    assert new_ids == [1]
+    assert len(rec["bodies"]) == 1
+
+
+def test_run_without_unparsed_limit_resends_unparsed_ids(make_server, tmp_path):
+    url, rec = make_server(lambda body, i: (200, chat_payload(VERDICT_TEXT)))
+    inputs = make_inputs(tmp_path, [1, 2])
+    out = tmp_path / "o.jsonl"
+    write_jsonl(out, [
+        {"id": 2, "error": None, "verdict": None},
+        {"id": 2, "error": None, "verdict": None},
+    ])
+    summary = run_judge(url, inputs, out)
+    assert summary["skipped_unparsed"] == 0
+    assert summary["attempted"] == 2 and summary["ok"] == 2
+    assert len(rec["bodies"]) == 2
 
 
 def test_to_by_system_maps_both_orders():
