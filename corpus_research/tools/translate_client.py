@@ -163,38 +163,35 @@ def parse_success(payload):
     }
 
 
-def translate_one(url, song, model, max_tokens, timeout, extra_body, api_key=None, max_retries_429=8,
-                  max_retries_5xx=1):
-    lines = song["lines"]
-    body = build_body(model, lines, max_tokens, extra_body)
+def request_with_retries(url, body, timeout, api_key=None, max_retries_429=8, max_retries_5xx=1):
+    """POST body and retry on 429, 5xx and one connection error. Never raises.
+
+    Returns {"payload", "error", "attempts", "retries_429", "retries_5xx"}; the error
+    string has the API key redacted.
+    """
     headers = build_headers(api_key)
-    rec = {"id": song["id"], "n_in": len(lines), "start": time.time(), "end": None, "wall_s": None,
-           "raw_response": "", "reasoning_content": "", "thought_in_content": False, "finish_reason": None,
-           "prompt_tokens": None, "completion_tokens": None, "total_tokens": None, "timings": None,
-           "attempts": 0, "retries_429": 0, "retries_5xx": 0, "error": None}
-    attempts = 0
-    retries_429 = 0
-    retries_5xx = 0
+    out = {"payload": None, "error": None, "attempts": 0, "retries_429": 0, "retries_5xx": 0}
     conn_retried = False
     while True:
-        attempts += 1
+        out["attempts"] += 1
         try:
-            payload = post_once(url, body, timeout, headers)
-            rec.update(parse_success(payload))
-            rec["error"] = None
+            out["payload"] = post_once(url, body, timeout, headers)
+            out["error"] = None
             break
         except Exception as exc:  # recorded, never raised
-            rec["error"] = f"{type(exc).__name__}: {str(exc)[:ERROR_BODY_CHARS]}"
+            out["error"] = f"{type(exc).__name__}: {str(exc)[:ERROR_BODY_CHARS]}"
             if api_key:
-                rec["error"] = rec["error"].replace(api_key, "[REDACTED]")
+                out["error"] = out["error"].replace(api_key, "[REDACTED]")
+            retries_429 = out["retries_429"]
+            retries_5xx = out["retries_5xx"]
             if isinstance(exc, HttpStatusError) and exc.code == 429 and retries_429 < max_retries_429:
                 time.sleep(wait_429(retries_429, exc.retry_after))
-                retries_429 += 1
+                out["retries_429"] += 1
                 continue
             if isinstance(exc, HttpStatusError) and exc.code >= 500:
                 if retries_5xx < max_retries_5xx:
                     time.sleep(RETRY_DELAY_S if max_retries_5xx <= 1 else wait_5xx(retries_5xx))
-                    retries_5xx += 1
+                    out["retries_5xx"] += 1
                     continue
                 break
             if not conn_retried and is_retryable(exc):
@@ -202,9 +199,25 @@ def translate_one(url, song, model, max_tokens, timeout, extra_body, api_key=Non
                 time.sleep(RETRY_DELAY_S)
                 continue
             break
-    rec["attempts"] = attempts
-    rec["retries_429"] = retries_429
-    rec["retries_5xx"] = retries_5xx
+    return out
+
+
+def translate_one(url, song, model, max_tokens, timeout, extra_body, api_key=None, max_retries_429=8,
+                  max_retries_5xx=1):
+    lines = song["lines"]
+    body = build_body(model, lines, max_tokens, extra_body)
+    rec = {"id": song["id"], "n_in": len(lines), "start": time.time(), "end": None, "wall_s": None,
+           "raw_response": "", "reasoning_content": "", "thought_in_content": False, "finish_reason": None,
+           "prompt_tokens": None, "completion_tokens": None, "total_tokens": None, "timings": None,
+           "attempts": 0, "retries_429": 0, "retries_5xx": 0, "error": None}
+    res = request_with_retries(url, body, timeout, api_key=api_key, max_retries_429=max_retries_429,
+                               max_retries_5xx=max_retries_5xx)
+    if res["payload"] is not None:
+        rec.update(parse_success(res["payload"]))
+    rec["error"] = res["error"]
+    rec["attempts"] = res["attempts"]
+    rec["retries_429"] = res["retries_429"]
+    rec["retries_5xx"] = res["retries_5xx"]
     rec["end"] = time.time()
     rec["wall_s"] = rec["end"] - rec["start"]
     return rec
