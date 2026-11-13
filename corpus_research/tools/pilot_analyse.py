@@ -16,6 +16,7 @@ from pathlib import Path
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "teacher_research" / "tools"))
 
+from align import extract_lines  # noqa: E402
 from parse import parse_response  # noqa: E402
 
 
@@ -56,6 +57,8 @@ def analyse_label(songs, recs):
         "refusal": 0,
         "has_extra": 0,
         "recoverable": 0,
+        "position_rescued": 0,
+        "usable": 0,
         "empty_items": 0,
         "untranslated_items": 0,
         "reasoning_nonempty": 0,
@@ -96,6 +99,11 @@ def analyse_label(songs, recs):
             out["has_extra"] += 1
         if not parsed["count_match"] and recoverable(parsed, n):
             out["recoverable"] += 1
+        extracted = extract_lines(rec.get("raw_response") or "", n)
+        if extracted["method"] is not None:
+            out["usable"] += 1
+        if extracted["method"] == "position":
+            out["position_rescued"] += 1
 
         items = parsed["items"]
         in_range = {k: items[str(k)] for k in range(1, n + 1) if str(k) in items}
@@ -227,7 +235,8 @@ def write_md(path, result):
     for label, r in result["labels"].items():
         lines.append(f"## {label}")
         for key in ("songs_with_result", "ok_songs", "errors", "count_match", "count_match_rate",
-                    "refusal", "has_extra", "recoverable", "empty_items", "untranslated_items",
+                    "refusal", "has_extra", "recoverable", "position_rescued", "usable",
+                    "empty_items", "untranslated_items",
                     "jp_share_median", "jp_share_p10", "jp_share_min", "jp_share_below_0_5",
                     "consistency_median", "consistency_p10", "reasoning_nonempty", "total_wall_s",
                     "songs_per_hour", "completion_tokens_total", "completion_tokens_per_line"):

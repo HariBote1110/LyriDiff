@@ -22,8 +22,8 @@ HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE))
 sys.path.insert(0, str(HERE.parents[1] / "teacher_research" / "tools"))
 
+import align  # noqa: E402
 import translate_client as tc  # noqa: E402
-from parse import parse_response  # noqa: E402
 
 DEFAULT_ENDPOINT_PATH = tc.DEFAULT_ENDPOINT_PATH
 PROGRESS_EVERY = 25
@@ -73,11 +73,7 @@ def usable_items(rec, n):
     """Ordered translations of n lines from one result record, or None when unusable."""
     if rec is None or rec.get("error") is not None:
         return None
-    parsed = parse_response(rec.get("raw_response") or "", n)
-    ordered = list(parsed["items"].values())  # parse_response sorts by item number
-    if parsed["count_match"] or len(ordered) == n:
-        return ordered
-    return None
+    return align.extract_lines(rec.get("raw_response") or "", n)["lines"]
 
 
 def _results_by_id(path):
