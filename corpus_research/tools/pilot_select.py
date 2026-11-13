@@ -265,6 +265,52 @@ def summarise_songs(accepted):
     }
 
 
+def write_markdown(path, r):
+    """Code-generated summary of the selection statistics (numbers only)."""
+    s = r["accepted_summary"]
+    lc = r["langcheck_5000"]
+    h = r["held_out"]
+    sk = r["skipped"]
+    pt, pa, ps = s["prep_totals"], s["prep_songs_affected"], s["prep_share_songs_affected"]
+    lps, cpl = s["lines_per_song"], s["chars_per_line"]
+    rows = [
+        "# 試行 2,000 曲の選曲（数値のみ、コード生成）",
+        "",
+        f"- 処理系: lingua-language-detector {r['lingua_version']}",
+        f"- 対象（行数 8〜120 の曲）: {r['eligible_songs']:,}",
+        f"- 歩いた曲: {r['walked']:,} / 採用: {r['accepted']:,}",
+        f"- 選曲の壁時計時間: {r['wall_s']['selection']} s、ピーク RSS: {r.get('peak_rss_mb', 'n/a')} MB",
+        "",
+        "## 除外（理由ごと）",
+        f"- 保留曲（歌詞の一致）: {h['songs_skipped_sha1']}、保留曲（タイトルの一致）: {h['songs_skipped_title']}、いずれか: {h['songs_skipped_any']}（保留ファイル {h['files']} 件）",
+        f"- アーティスト上限: {sk['artist_cap']}",
+        f"- 前処理後の行数不足: {sk['too_few_lines']}",
+        f"- 100 文字超の行: {sk['long_line']}",
+        f"- 非英語（言語判定器）: {sk['non_english']}、内訳コード: {r['non_english_codes']}",
+        "",
+        "## 言語判定",
+        f"- パイロット walk: 判定 {r['pilot_lang_check']['checked']:,}、英語 {r['pilot_lang_check']['english']:,}、割合 {r['pilot_lang_check']['share']:.4f}",
+        f"- 独立 5,000 曲（seed lyridiff-langcheck-1、前処理のみ）: 英語 {lc['english']:,} / {lc['detected']:,}、割合 {lc['share']:.4f}",
+        f"- 独立 5,000 曲の他の判定コード: {lc['other_codes']}",
+        f"- 独立 5,000 曲の英語信頼度: p1 {lc['conf_p1']:.4f}、p10 {lc['conf_p10']:.4f}、中央値 {lc['conf_median']:.4f}",
+        "",
+        "## 前処理（採用曲）",
+        f"- 角括弧の見出し行の削除: {pt['dropped_square']} 行、影響を受けた曲 {pa['dropped_square']}（{ps['dropped_square']:.4f}）",
+        f"- 繰り返し指示行の削除: {pt['dropped_repeat']} 行、影響を受けた曲 {pa['dropped_repeat']}（{ps['dropped_repeat']:.4f}）",
+        f"- 丸括弧行の保持: {pt['kept_round']} 行、影響を受けた曲 {pa['kept_round']}（{ps['kept_round']:.4f}）",
+        f"- 末尾の繰り返し表記の除去: {pt['stripped_suffix']} 行、影響を受けた曲 {pa['stripped_suffix']}（{ps['stripped_suffix']:.4f}）",
+        f"- 行数（曲あたり）: 最小 {lps['min']}、p10 {lps['p10']}、中央値 {lps['median']}、p90 {lps['p90']}、最大 {lps['max']}",
+        f"- 1 行の文字数: 中央値 {cpl['median']}、p99 {cpl['p99']}、最大 {cpl['max']}",
+        f"- 総行数: {s['total_lines']:,}",
+        f"- 異なるアーティスト数: {s['distinct_artists']:,}（曲あたり最大 {s['max_songs_per_artist']}）",
+        f"- has_synced の割合: {s['share_has_synced']:.4f}",
+        f"- 露骨な語を含む曲: {s['explicit_songs']}（{s['explicit_share_songs']:.4f}）、露骨な語を含む行: {s['explicit_lines']}（{s['explicit_share_lines']:.4f}）",
+        "",
+    ]
+    with open(path, "w", encoding="utf-8") as f:
+        f.write("\n".join(rows))
+
+
 def main(argv=None):
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--db", default=DB_URI)
@@ -315,9 +361,13 @@ def main(argv=None):
     }
     raw = Path(args.raw_dir)
     raw.mkdir(parents=True, exist_ok=True)
+    import resource
+    result["accepted"] = stats["accepted"]
+    result["peak_rss_mb"] = round(resource.getrusage(resource.RUSAGE_SELF).ru_maxrss / (1024 * 1024), 1)
     with open(raw / "pilot_selection.json", "w", encoding="utf-8") as f:
         json.dump(result, f, ensure_ascii=False, indent=2)
         f.write("\n")
+    write_markdown(raw / "pilot_selection.md", result)
     print(json.dumps({"accepted": stats["accepted"], "walked": stats["walked"]}))
     return result
 
