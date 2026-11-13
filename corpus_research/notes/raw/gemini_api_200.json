@@ -1,0 +1,200 @@
+{
+  "songs": 200,
+  "labels": {
+    "l4_np16": {
+      "songs_with_result": 200,
+      "errors": 0,
+      "ok_songs": 200,
+      "count_match": 189,
+      "refusal": 0,
+      "has_extra": 9,
+      "recoverable": 0,
+      "empty_items": 0,
+      "untranslated_items": 27,
+      "reasoning_nonempty": 0,
+      "finish_reason": {
+        "stop": 200
+      },
+      "failing_ids": [
+        222053,
+        1225292,
+        1413139,
+        2173177,
+        4860034,
+        7850032,
+        13783817,
+        17899021,
+        23560711,
+        23840348,
+        38965518
+      ],
+      "count_match_rate": 0.945,
+      "jp_share_median": 0.9532041048057303,
+      "jp_share_p10": 0.9194915254237288,
+      "jp_share_min": 0.8558648111332008,
+      "jp_share_below_0_5": 0,
+      "consistency_median": 1.0,
+      "consistency_p10": 0.875,
+      "consistency_songs": 180,
+      "wall_s_per_song": {
+        "median": 43.08045828342438,
+        "p90": 73.50848484039307,
+        "max": 144.4372308254242
+      },
+      "total_wall_s": 613.0459952354431,
+      "songs_per_hour": 1174.4632631087993,
+      "completion_tokens_total": 105346,
+      "completion_tokens_per_line": 13.504166132547109,
+      "items_in_range": 7788,
+      "explicit_songs": {
+        "songs": 43,
+        "count_match": 41,
+        "count_match_rate": 0.9534883720930233,
+        "refusal": 0
+      },
+      "clean_songs": {
+        "songs": 157,
+        "count_match": 148,
+        "count_match_rate": 0.9426751592356688,
+        "refusal": 0
+      }
+    },
+    "gapi_c4": {
+      "songs_with_result": 200,
+      "errors": 0,
+      "ok_songs": 200,
+      "count_match": 197,
+      "refusal": 0,
+      "has_extra": 3,
+      "recoverable": 2,
+      "empty_items": 0,
+      "untranslated_items": 16,
+      "reasoning_nonempty": 0,
+      "finish_reason": {
+        "stop": 200
+      },
+      "failing_ids": [
+        4860034,
+        13063878,
+        32453112
+      ],
+      "count_match_rate": 0.985,
+      "jp_share_median": 0.953717843971198,
+      "jp_share_p10": 0.9212827988338192,
+      "jp_share_min": 0.8087520259319287,
+      "jp_share_below_0_5": 0,
+      "consistency_median": 1.0,
+      "consistency_p10": 1.0,
+      "consistency_songs": 180,
+      "wall_s_per_song": {
+        "median": 19.73343050479889,
+        "p90": 41.57447862625122,
+        "max": 59.526132106781006
+      },
+      "total_wall_s": 1141.326308965683,
+      "songs_per_hour": 630.8450040483984,
+      "completion_tokens_total": 104926,
+      "completion_tokens_per_line": 13.450326881169081,
+      "items_in_range": 7800,
+      "explicit_songs": {
+        "songs": 43,
+        "count_match": 43,
+        "count_match_rate": 1.0,
+        "refusal": 0
+      },
+      "clean_songs": {
+        "songs": 157,
+        "count_match": 154,
+        "count_match_rate": 0.9808917197452229,
+        "refusal": 0
+      }
+    },
+    "gapi_c4_run2": {
+      "songs_with_result": 200,
+      "errors": 0,
+      "ok_songs": 200,
+      "count_match": 197,
+      "refusal": 0,
+      "has_extra": 3,
+      "recoverable": 2,
+      "empty_items": 0,
+      "untranslated_items": 16,
+      "reasoning_nonempty": 0,
+      "finish_reason": {
+        "stop": 200
+      },
+      "failing_ids": [
+        4860034,
+        13063878,
+        32453112
+      ],
+      "count_match_rate": 0.985,
+      "jp_share_median": 0.953717843971198,
+      "jp_share_p10": 0.9212827988338192,
+      "jp_share_min": 0.8087520259319287,
+      "jp_share_below_0_5": 0,
+      "consistency_median": 1.0,
+      "consistency_p10": 1.0,
+      "consistency_songs": 180,
+      "wall_s_per_song": {
+        "median": 14.506856083869934,
+        "p90": 31.569118976593018,
+        "max": 45.90605306625366
+      },
+      "total_wall_s": 866.3635079860687,
+      "songs_per_hour": 831.0599342690432,
+      "completion_tokens_total": 104926,
+      "completion_tokens_per_line": 13.450326881169081,
+      "items_in_range": 7800,
+      "explicit_songs": {
+        "songs": 43,
+        "count_match": 43,
+        "count_match_rate": 1.0,
+        "refusal": 0
+      },
+      "clean_songs": {
+        "songs": 157,
+        "count_match": 154,
+        "count_match_rate": 0.9808917197452229,
+        "refusal": 0
+      }
+    }
+  },
+  "comparisons": {
+    "l4_np16_vs_gapi_c4": {
+      "common_ids": 200,
+      "both": 187,
+      "only_first": 2,
+      "only_second": 10,
+      "neither": 1,
+      "lines_compared": 7787,
+      "lines_identical": 2491,
+      "lines_identical_share": 0.3198921279054835
+    },
+    "l4_np16_vs_gapi_c4_run2": {
+      "common_ids": 200,
+      "both": 187,
+      "only_first": 2,
+      "only_second": 10,
+      "neither": 1,
+      "lines_compared": 7787,
+      "lines_identical": 2491,
+      "lines_identical_share": 0.3198921279054835
+    },
+    "gapi_c4_vs_gapi_c4_run2": {
+      "common_ids": 200,
+      "both": 197,
+      "only_first": 0,
+      "only_second": 0,
+      "neither": 3,
+      "lines_compared": 7800,
+      "lines_identical": 7800,
+      "lines_identical_share": 1.0
+    }
+  },
+  "unknown_ids": {
+    "l4_np16": 0,
+    "gapi_c4": 0,
+    "gapi_c4_run2": 0
+  }
+}

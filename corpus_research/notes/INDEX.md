@@ -1,0 +1,7 @@
+# corpus_research ノート索引
+
+新しい順。
+
+- [gemini-api-200.md](gemini-api-200.md) — Gemini API の Gemma 4 26B で試行と同じ 200 曲を訳す（2026-11-13。仮説 G1〜G4。思考を止める指定は `reasoning_effort: "minimal"` のみ有効）
+- [pilot-2000.md](pilot-2000.md) — 試行 2,000 曲を Colab L4 + llama.cpp（Q4）で訳した結果（2026-11-13。使える曲 99.05%、拒否 0、16 並列で 1 時間 1,108 曲。P1・P3 採択、P2 棄却済み、P4・P5 未検証）
+- [lrclib-distribution.md](lrclib-distribution.md) — LRCLIB ダンプの分布計測（2026-11-13。重複除去後の英語曲 2,750,922 曲・112,696,323 行。L1〜L3 採択。抽出時のディスク満杯事故と教訓を含む）
