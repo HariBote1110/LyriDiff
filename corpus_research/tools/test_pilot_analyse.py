@@ -75,10 +75,10 @@ def test_japanese_ratio_and_low_share_count():
 
 def test_repeated_line_consistency():
     # song 2 has "synthetic alpha" twice; both translations equal -> consistent
-    recs = {2: ok_rec(2, numbered(["same", "b", "same"]), 3)}
+    recs = {2: ok_rec(2, numbered(["same", "same", "b"]), 3)}
     out = pa.analyse_label(SONGS, recs)
     assert out["consistency_median"] == 1.0
-    recs = {2: ok_rec(2, numbered(["x", "b", "y"]), 3)}
+    recs = {2: ok_rec(2, numbered(["x", "y", "b"]), 3)}
     out = pa.analyse_label(SONGS, recs)
     assert out["consistency_median"] == 0.0
 
