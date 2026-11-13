@@ -18,6 +18,9 @@ class FakeHandler(http.server.BaseHTTPRequestHandler):
     hits = []
     flaky_seen = set()
     lock = threading.Lock()
+    paths = []
+    auth_headers = []
+    count429 = {}
 
     def log_message(self, *args):
         pass
@@ -28,6 +31,18 @@ class FakeHandler(http.server.BaseHTTPRequestHandler):
         text = json.dumps(body["messages"], ensure_ascii=False)
         with FakeHandler.lock:
             FakeHandler.hits.append(body)
+            FakeHandler.paths.append(self.path)
+            FakeHandler.auth_headers.append(self.headers.get("Authorization"))
+        if "__RATE429_TWICE__" in text or "__RATE429_ALWAYS__" in text or "__RETRY_AFTER__" in text:
+            with FakeHandler.lock:
+                n = FakeHandler.count429.get(text, 0)
+                FakeHandler.count429[text] = n + 1
+            if "__RATE429_ALWAYS__" in text or ("__RATE429_TWICE__" in text and n < 2):
+                self._send(429, "rate limited")
+                return
+            if "__RETRY_AFTER__" in text and n < 1:
+                self._send(429, "rate limited", headers={"Retry-After": "0.01"})
+                return
         if "__FAIL400__" in text:
             self._send(400, "x" * 2000)
             return
@@ -41,18 +56,23 @@ class FakeHandler(http.server.BaseHTTPRequestHandler):
         user = body["messages"][1]["content"]
         n = sum(1 for ln in user.split("\n") if ln[:1].isdigit() and ". " in ln[:5])
         content = "\n".join(f"{i}. ja{i}" for i in range(1, n + 1))
+        message = {"content": content, "reasoning_content": "r"}
+        if "__THINK__" in text:
+            message = {"content": "<thought>synthetic plan</thought>\n" + content}
         payload = {
-            "choices": [{"message": {"content": content, "reasoning_content": "r"}, "finish_reason": "stop"}],
-            "usage": {"prompt_tokens": 11, "completion_tokens": 7},
+            "choices": [{"message": message, "finish_reason": "stop"}],
+            "usage": {"prompt_tokens": 11, "completion_tokens": 7, "total_tokens": 18},
             "timings": {"predicted_ms": 3.0},
         }
         self._send(200, json.dumps(payload))
 
-    def _send(self, code, text):
+    def _send(self, code, text, headers=None):
         data = text.encode("utf-8")
         self.send_response(code)
         self.send_header("Content-Type", "application/json")
         self.send_header("Content-Length", str(len(data)))
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
         self.end_headers()
         self.wfile.write(data)
 
@@ -61,6 +81,9 @@ class FakeHandler(http.server.BaseHTTPRequestHandler):
 def server():
     FakeHandler.hits = []
     FakeHandler.flaky_seen = set()
+    FakeHandler.paths = []
+    FakeHandler.auth_headers = []
+    FakeHandler.count429 = {}
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeHandler)
     t = threading.Thread(target=srv.serve_forever, daemon=True)
     t.start()
@@ -156,3 +179,173 @@ def test_limit_applies_to_pending_songs(server, tmp_path):
     write_input(inp, [song(i) for i in range(1, 6)])
     tc.run(server, "m", str(inp), str(out), concurrency=2, limit=2, max_tokens=50, timeout=10, extra_body=None)
     assert len(read_out(out)) == 2
+
+
+# --- endpoint path ---
+
+def test_default_endpoint_path_is_v1_chat_completions(server, tmp_path):
+    inp, out = tmp_path / "in.jsonl", tmp_path / "out.jsonl"
+    write_input(inp, [song(1)])
+    tc.run(server, "m", str(inp), str(out), concurrency=1, limit=None, max_tokens=50, timeout=10, extra_body=None)
+    assert FakeHandler.paths == ["/v1/chat/completions"]
+
+
+def test_custom_endpoint_path_is_used(server, tmp_path):
+    inp, out = tmp_path / "in.jsonl", tmp_path / "out.jsonl"
+    write_input(inp, [song(1)])
+    tc.run(server, "m", str(inp), str(out), concurrency=1, limit=None, max_tokens=50, timeout=10,
+           extra_body=None, endpoint_path="/chat/completions")
+    assert FakeHandler.paths == ["/chat/completions"]
+    assert read_out(out)[0]["error"] is None
+
+
+# --- api key ---
+
+def test_api_key_file_sends_bearer_header_stripped(server, tmp_path):
+    inp, out, key = tmp_path / "in.jsonl", tmp_path / "out.jsonl", tmp_path / "key.txt"
+    write_input(inp, [song(1)])
+    key.write_text("  fake-key-123\n", encoding="utf-8")
+    tc.run(server, "m", str(inp), str(out), concurrency=1, limit=None, max_tokens=50, timeout=10,
+           extra_body=None, api_key_file=str(key))
+    assert FakeHandler.auth_headers == ["Bearer fake-key-123"]
+
+
+def test_no_api_key_sends_no_authorization_header(server, tmp_path):
+    inp, out = tmp_path / "in.jsonl", tmp_path / "out.jsonl"
+    write_input(inp, [song(1)])
+    tc.run(server, "m", str(inp), str(out), concurrency=1, limit=None, max_tokens=50, timeout=10, extra_body=None)
+    assert FakeHandler.auth_headers == [None]
+
+
+def test_empty_api_key_file_raises_value_error(server, tmp_path):
+    inp, out, key = tmp_path / "in.jsonl", tmp_path / "out.jsonl", tmp_path / "key.txt"
+    write_input(inp, [song(1)])
+    key.write_text("  \n", encoding="utf-8")
+    with pytest.raises(ValueError):
+        tc.run(server, "m", str(inp), str(out), concurrency=1, limit=None, max_tokens=50, timeout=10,
+               extra_body=None, api_key_file=str(key))
+
+
+def test_api_key_never_appears_in_output_or_console(server, tmp_path, capsys):
+    inp, out, key = tmp_path / "in.jsonl", tmp_path / "out.jsonl", tmp_path / "key.txt"
+    write_input(inp, [song(3, tag="__FAIL400__"), song(4, tag="__RATE429_ALWAYS__")])
+    key.write_text("fake-key-123\n", encoding="utf-8")
+    tc.run(server, "m", str(inp), str(out), concurrency=1, limit=None, max_tokens=50, timeout=10,
+           extra_body=None, api_key_file=str(key), max_retries_429=1)
+    captured = capsys.readouterr()
+    assert "fake-key-123" not in out.read_text(encoding="utf-8")
+    assert "fake-key-123" not in captured.out
+    assert "fake-key-123" not in captured.err
+    assert len(read_out(out)) == 2
+
+
+# --- 429 handling ---
+
+def test_429_twice_then_200_is_retried_and_counted(server, tmp_path, monkeypatch):
+    monkeypatch.setattr(tc, "RETRY_429_BASE_S", 0.001)
+    monkeypatch.setattr(tc, "RETRY_429_CAP_S", 0.01)
+    inp, out = tmp_path / "in.jsonl", tmp_path / "out.jsonl"
+    write_input(inp, [song(5, tag="__RATE429_TWICE__")])
+    summary = tc.run(server, "m", str(inp), str(out), concurrency=1, limit=None, max_tokens=50, timeout=10,
+                     extra_body=None)
+    rec = read_out(out)[0]
+    assert rec["error"] is None
+    assert rec["retries_429"] == 2
+    assert rec["attempts"] == 3
+    assert len(FakeHandler.hits) == 3
+    assert summary["retries_429"] == 2
+
+
+def test_retry_after_header_is_honoured(server, tmp_path, monkeypatch):
+    waits = []
+    monkeypatch.setattr(tc.time, "sleep", lambda s: waits.append(s))
+    inp, out = tmp_path / "in.jsonl", tmp_path / "out.jsonl"
+    write_input(inp, [song(6, tag="__RETRY_AFTER__")])
+    tc.run(server, "m", str(inp), str(out), concurrency=1, limit=None, max_tokens=50, timeout=10, extra_body=None)
+    rec = read_out(out)[0]
+    assert rec["error"] is None
+    assert waits == [0.01]
+
+
+def test_permanent_429_is_recorded_after_max_retries(server, tmp_path, monkeypatch):
+    monkeypatch.setattr(tc, "RETRY_429_BASE_S", 0.001)
+    monkeypatch.setattr(tc, "RETRY_429_CAP_S", 0.01)
+    inp, out = tmp_path / "in.jsonl", tmp_path / "out.jsonl"
+    write_input(inp, [song(7, tag="__RATE429_ALWAYS__")])
+    summary = tc.run(server, "m", str(inp), str(out), concurrency=1, limit=None, max_tokens=50, timeout=10,
+                     extra_body=None, max_retries_429=2)
+    rec = read_out(out)[0]
+    assert rec["error"].startswith("HttpStatusError: HTTP 429")
+    assert rec["attempts"] == 3
+    assert rec["retries_429"] == 2
+    assert summary["errors"] == 1
+
+
+def test_429_does_not_consume_the_5xx_retry(server, tmp_path, monkeypatch):
+    monkeypatch.setattr(tc, "RETRY_429_BASE_S", 0.001)
+    monkeypatch.setattr(tc, "RETRY_429_CAP_S", 0.01)
+    monkeypatch.setattr(tc, "RETRY_DELAY_S", 0.01)
+    inp, out = tmp_path / "in.jsonl", tmp_path / "out.jsonl"
+    write_input(inp, [song(8, tag="__RATE429_TWICE__")])
+    tc.run(server, "m", str(inp), str(out), concurrency=1, limit=None, max_tokens=50, timeout=10, extra_body=None)
+    rec = read_out(out)[0]
+    assert rec["error"] is None
+    assert rec["attempts"] == 3
+
+
+# --- thought separation ---
+
+def test_split_thought_no_tag_returns_content_unchanged():
+    assert tc.split_thought("  1. a\n") == ("  1. a\n", "")
+
+
+def test_split_thought_closed_block_before_answer():
+    assert tc.split_thought("<thought>hmm</thought>\n1. a") == ("1. a", "hmm")
+
+
+def test_split_thought_two_blocks():
+    answer, thought = tc.split_thought("<thought>t1</thought>\n1. a\n<thought>t2</thought>\n2. b")
+    assert answer == "1. a\n\n2. b"
+    assert thought == "t1\nt2"
+
+
+def test_split_thought_unclosed_block_takes_rest_as_thought():
+    assert tc.split_thought("1. a\n<thought>still thinking\n2. b") == ("1. a", "still thinking\n2. b")
+
+
+def test_split_thought_block_spanning_lines():
+    assert tc.split_thought("<thought>line one\nline two</thought>\n1. a") == ("1. a", "line one\nline two")
+
+
+# --- parse_success ---
+
+def test_parse_success_separates_thought_from_content():
+    payload = {
+        "choices": [{"message": {"content": "<thought>synthetic plan</thought>\n1. ja1"}, "finish_reason": "stop"}],
+        "usage": {"prompt_tokens": 5, "completion_tokens": 3, "total_tokens": 8},
+    }
+    parsed = tc.parse_success(payload)
+    assert parsed["raw_response"] == "1. ja1"
+    assert parsed["reasoning_content"] == "synthetic plan"
+    assert parsed["thought_in_content"] is True
+    assert parsed["total_tokens"] == 8
+
+
+def test_parse_success_prefers_reasoning_content_field():
+    payload = {
+        "choices": [{"message": {"content": "<thought>ignored</thought>1. ja1", "reasoning_content": "rc"}}],
+    }
+    parsed = tc.parse_success(payload)
+    assert parsed["reasoning_content"] == "rc"
+    assert parsed["total_tokens"] is None
+
+
+def test_thought_in_content_end_to_end(server, tmp_path):
+    inp, out = tmp_path / "in.jsonl", tmp_path / "out.jsonl"
+    write_input(inp, [song(9, tag="__THINK__")])
+    tc.run(server, "m", str(inp), str(out), concurrency=1, limit=None, max_tokens=50, timeout=10, extra_body=None)
+    rec = read_out(out)[0]
+    assert rec["raw_response"] == "1. ja1\n2. ja2\n3. ja3\n4. ja4\n5. ja5\n6. ja6\n7. ja7\n8. ja8"
+    assert rec["reasoning_content"] == "synthetic plan"
+    assert rec["thought_in_content"] is True
+    assert rec["total_tokens"] == 18
