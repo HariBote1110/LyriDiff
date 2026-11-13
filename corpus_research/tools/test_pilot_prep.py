@@ -18,7 +18,7 @@ def test_unclosed_square_bracket_is_kept():
     assert stats["dropped_square"] == 0
 
 
-@pytest.mark.parametrize("line", ["x2", "2x", "(Repeat 3 times)", "repeat", "[x4]"])
+@pytest.mark.parametrize("line", ["x2", "2x", "(Repeat 3 times)", "repeat"])
 def test_repeat_directive_only_lines_are_dropped(line):
     lines, stats, _ = prepare([line] + ["synthetic line"] * 8)
     assert line not in lines
@@ -66,6 +66,11 @@ def test_line_of_exactly_100_characters_is_accepted():
 
 def test_explicit_list_size_is_about_thirty():
     assert 25 <= len(EXPLICIT_EXACT) + len(EXPLICIT_PREFIXES) <= 40
+
+
+def test_square_bracket_wins_over_repeat_for_bracketed_x():
+    lines, stats, _ = prepare(["[x4]"] + ["synthetic line"] * 8)
+    assert stats["dropped_square"] == 1 and stats["dropped_repeat"] == 0
 
 
 def test_explicit_prefix_match_and_exact_match():

@@ -161,7 +161,7 @@ def test_load_held_out_reads_non_translation_files(tmp_path):
     (tmp_path / "Artist One - Title Two.lrc").write_text("[00:01.00]synthetic one\nsynthetic two\n", encoding="utf-8")
     (tmp_path / "Ignored.ja.lrc").write_text("synthetic japanese\n", encoding="utf-8")
     held = load_held_out(str(tmp_path))
-    assert held.n_files == 2
+    assert held.n_files == 1
     assert len(held.sha1s) == 1
     assert "title two" in held.title_keys
     assert "artist one" in held.title_keys
