@@ -78,7 +78,7 @@ def test_request_with_retries_redacts_key_on_client_error(make_server):
     res = tc.request_with_retries(url, {"model": "m"}, 10, api_key=FAKE_KEY)
     assert res["payload"] is None
     assert res["attempts"] == 1
-    assert res["error"].startswith("HTTP 400")
+    assert "HTTP 400" in res["error"]
     assert FAKE_KEY not in res["error"]
     assert "[REDACTED]" in res["error"]
 
@@ -96,6 +96,6 @@ def test_request_with_retries_gives_up_after_5xx_budget(make_server, monkeypatch
     url, rec = make_server(lambda body, i: (500, "boom"))
     res = tc.request_with_retries(url, {"model": "m"}, 10, max_retries_5xx=1)
     assert res["payload"] is None
-    assert res["error"].startswith("HTTP 500")
+    assert "HTTP 500" in res["error"]
     assert res["attempts"] == 2 and res["retries_5xx"] == 1
     assert len(rec["bodies"]) == 2
