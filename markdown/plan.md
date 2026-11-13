@@ -295,6 +295,9 @@ API 呼び出しは無く、**手動のコピー＆ペースト方式**である
   - 引き継ぎ書の記録: 13M では ANE が CPU より遅く、55M で ANE が CPU の 2.5 倍速（`markdown/handover.md`、2026-03 時点の記録で再計測はしていない）。
   - 同書の「`nn.Linear → nn.Conv2d` が ANE 最適化の鍵」は、LyriDiff の計測では再現しなかった（5.1）。
   - `model/transformer_ane.py` の `LayerNormANE` は `GroupNorm(1, C)` で、系列位置をまたいで正規化する。トークンごとの LayerNorm とは別物なので流用しない。
+- MacBook Air: M4（ベースグレード）、メモリ 16GB、Mac mini から SSH 接続可（ユーザー申告、2026-11-13）。教師の 26B はメモリに載らないため、教師の実行には使わない。
+- Colab の CU は近く補充される見込みで、不足すれば課金する（ユーザー申告、2026-11-13）。
+- Gemini API で Gemma 4 26B が使える（ユーザー申告、2026-11-13。モデル一覧での確認は **[未検証]**）。API キーの置き場所は `~/.config/lyridiff/gemini_api_key`（リポジトリ外、所有者のみ読み取り可）。保存は `scripts/set_gemini_key.sh`、確認は `scripts/check_gemini_key.sh`。
 - LyriDiff の Python 環境: `~/GitHub/LyriDiff/.venv`（Python 3.12.13、torch 2.10.0、coremltools 9.0、onnxruntime 1.31.1）。
 
 ---
