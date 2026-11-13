@@ -21,6 +21,7 @@ class FakeHandler(http.server.BaseHTTPRequestHandler):
     paths = []
     auth_headers = []
     count429 = {}
+    count5xx = {}
 
     def log_message(self, *args):
         pass
@@ -42,6 +43,13 @@ class FakeHandler(http.server.BaseHTTPRequestHandler):
                 return
             if "__RETRY_AFTER__" in text and n < 1:
                 self._send(429, "rate limited", headers={"Retry-After": "0.01"})
+                return
+        if "__FIVE00_THRICE__" in text or "__FIVE00_ALWAYS__" in text:
+            with FakeHandler.lock:
+                n = FakeHandler.count5xx.get(text, 0)
+                FakeHandler.count5xx[text] = n + 1
+            if "__FIVE00_ALWAYS__" in text or n < 3:
+                self._send(500, "Internal error encountered.")
                 return
         if "__FAIL400__" in text:
             self._send(400, "x" * 2000)
@@ -84,6 +92,7 @@ def server():
     FakeHandler.paths = []
     FakeHandler.auth_headers = []
     FakeHandler.count429 = {}
+    FakeHandler.count5xx = {}
     srv = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FakeHandler)
     t = threading.Thread(target=srv.serve_forever, daemon=True)
     t.start()
@@ -349,3 +358,54 @@ def test_thought_in_content_end_to_end(server, tmp_path):
     assert rec["reasoning_content"] == "synthetic plan"
     assert rec["thought_in_content"] is True
     assert rec["total_tokens"] == 18
+
+
+# --- configurable 5xx back-off retries ---
+
+def test_500_three_times_then_200_is_retried_with_max_retries_5xx(server, tmp_path, monkeypatch):
+    monkeypatch.setattr(tc, "RETRY_5XX_BASE_S", 0.001)
+    monkeypatch.setattr(tc, "RETRY_5XX_CAP_S", 0.01)
+    inp, out = tmp_path / "in.jsonl", tmp_path / "out.jsonl"
+    write_input(inp, [song(10, tag="__FIVE00_THRICE__")])
+    summary = tc.run(server, "m", str(inp), str(out), concurrency=1, limit=None, max_tokens=50, timeout=10,
+                     extra_body=None, max_retries_5xx=5)
+    rec = read_out(out)[0]
+    assert rec["error"] is None
+    assert rec["retries_5xx"] == 3
+    assert rec["attempts"] == 4
+    assert summary["retries_5xx"] == 3
+
+
+def test_permanent_500_is_recorded_after_max_retries_5xx(server, tmp_path, monkeypatch):
+    monkeypatch.setattr(tc, "RETRY_5XX_BASE_S", 0.001)
+    monkeypatch.setattr(tc, "RETRY_5XX_CAP_S", 0.01)
+    inp, out = tmp_path / "in.jsonl", tmp_path / "out.jsonl"
+    write_input(inp, [song(11, tag="__FIVE00_ALWAYS__")])
+    tc.run(server, "m", str(inp), str(out), concurrency=1, limit=None, max_tokens=50, timeout=10,
+           extra_body=None, max_retries_5xx=2)
+    rec = read_out(out)[0]
+    assert rec["error"].startswith("HttpStatusError: HTTP 500")
+    assert rec["attempts"] == 3
+    assert rec["retries_5xx"] == 2
+
+
+def test_default_5xx_retry_is_single_retry(server, tmp_path, monkeypatch):
+    monkeypatch.setattr(tc, "RETRY_DELAY_S", 0.01)
+    inp, out = tmp_path / "in.jsonl", tmp_path / "out.jsonl"
+    write_input(inp, [song(12, tag="__FIVE00_ALWAYS__")])
+    tc.run(server, "m", str(inp), str(out), concurrency=1, limit=None, max_tokens=50, timeout=10, extra_body=None)
+    rec = read_out(out)[0]
+    assert rec["error"].startswith("HttpStatusError: HTTP 500")
+    assert rec["attempts"] == 2
+    assert rec["retries_5xx"] == 1
+
+
+def test_5xx_back_off_waits_grow_exponentially(server, tmp_path, monkeypatch):
+    waits = []
+    monkeypatch.setattr(tc.time, "sleep", lambda s: waits.append(s))
+    monkeypatch.setattr(tc.random, "uniform", lambda a, b: 0.0)
+    inp, out = tmp_path / "in.jsonl", tmp_path / "out.jsonl"
+    write_input(inp, [song(13, tag="__FIVE00_THRICE__")])
+    tc.run(server, "m", str(inp), str(out), concurrency=1, limit=None, max_tokens=50, timeout=10,
+           extra_body=None, max_retries_5xx=5)
+    assert waits == [2.0, 4.0, 8.0]
