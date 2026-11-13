@@ -1,0 +1,106 @@
+{
+  "lingua_version": "2.2.0",
+  "eligible_songs": 2735030,
+  "held_out": {
+    "files": 228,
+    "sha1_values": 217,
+    "title_keys": 265,
+    "songs_skipped_sha1": 0,
+    "songs_skipped_title": 1,
+    "songs_skipped_any": 1
+  },
+  "walked": 2048,
+  "skipped": {
+    "heldout": 1,
+    "artist_cap": 11,
+    "too_few_lines": 0,
+    "long_line": 30,
+    "non_english": 6
+  },
+  "accepted": 2000,
+  "non_english_codes": {
+    "yo": 1,
+    "da": 1,
+    "fr": 1,
+    "es": 1,
+    "eu": 1,
+    "pt": 1
+  },
+  "pilot_lang_check": {
+    "checked": 2006,
+    "english": 2000,
+    "share": 0.9970089730807578
+  },
+  "n_lines_mismatch": 0,
+  "langcheck_5000": {
+    "sampled": 5000,
+    "no_text": 0,
+    "detected": 5000,
+    "english": 4978,
+    "share": 0.9956,
+    "other_codes": {
+      "tl": 4,
+      "fr": 3,
+      "de": 2,
+      "id": 2,
+      "mi": 2,
+      "es": 2,
+      "la": 1,
+      "nn": 1,
+      "eu": 1,
+      "lg": 1,
+      "sw": 1,
+      "yo": 1,
+      "is": 1
+    },
+    "conf_p1": 0.9999489832038323,
+    "conf_p10": 1.0,
+    "conf_median": 1.0
+  },
+  "accepted_summary": {
+    "songs": 2000,
+    "prep_totals": {
+      "dropped_square": 50,
+      "dropped_repeat": 11,
+      "kept_round": 1160,
+      "stripped_suffix": 28
+    },
+    "prep_songs_affected": {
+      "dropped_square": 17,
+      "dropped_repeat": 6,
+      "kept_round": 291,
+      "stripped_suffix": 8
+    },
+    "prep_share_songs_affected": {
+      "dropped_square": 0.0085,
+      "dropped_repeat": 0.003,
+      "kept_round": 0.1455,
+      "stripped_suffix": 0.004
+    },
+    "lines_per_song": {
+      "min": 8,
+      "p10": 19,
+      "median": 38.0,
+      "p90": 66,
+      "max": 119
+    },
+    "total_lines": 81540,
+    "chars_per_line": {
+      "median": 30.0,
+      "p99": 67,
+      "max": 100
+    },
+    "distinct_artists": 1933,
+    "share_has_synced": 0.589,
+    "explicit_songs": 436,
+    "explicit_share_songs": 0.218,
+    "explicit_lines": 2453,
+    "explicit_share_lines": 0.030083394652931077,
+    "max_songs_per_artist": 2
+  },
+  "wall_s": {
+    "selection": 35.0,
+    "langcheck": 17.2
+  },
+  "peak_rss_mb": 540.0
+}
