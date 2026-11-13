@@ -439,3 +439,13 @@ def test_api_key_is_sent_as_bearer_and_never_written_or_printed(make_server, tmp
     captured = capsys.readouterr()
     assert FAKE_KEY not in captured.out and FAKE_KEY not in captured.err
     assert json.loads(captured.out.strip().splitlines()[-1])["errors"] == 1
+
+
+def test_usable_items_accepts_repeated_number_by_position():
+    rec = {"id": 1, "error": None, "raw_response": "1. x\n2. y\n2. z"}
+    assert jp.usable_items(rec, 3) == ["x", "y", "z"]
+
+
+def test_usable_items_rejects_error_and_missing_records():
+    assert jp.usable_items(None, 2) is None
+    assert jp.usable_items({"id": 1, "error": "boom", "raw_response": "1. a\n2. b"}, 2) is None

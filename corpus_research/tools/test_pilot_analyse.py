@@ -121,3 +121,25 @@ def test_output_contains_no_source_or_translation_text():
     dumped = json.dumps(out, ensure_ascii=False)
     assert "secretja" not in dumped
     assert "synthetic" not in dumped
+
+
+def test_position_rescued_and_usable_counts():
+    recs = {
+        1: ok_rec(1, numbered(["a", "b", "c"]), 3),                       # count_match: usable, not rescued
+        2: ok_rec(2, "1. a\n2. b\n2. c", 3),                              # position: usable and rescued
+        3: ok_rec(3, "I cannot help with that.", 2),                      # unusable
+        4: ok_rec(4, "1. a\n2. b\nnote", 2),                              # unusable
+    }
+    out = pa.analyse_label(SONGS, recs)
+    assert out["position_rescued"] == 1
+    assert out["usable"] == 2
+
+
+def test_position_rescued_and_usable_are_printed(tmp_path):
+    result = {"songs": 1, "labels": {"x": pa.analyse_label(SONGS, {2: ok_rec(2, "1. a\n2. b\n2. c", 3)})},
+              "comparisons": {}, "unknown_ids": {"x": 0}}
+    md = tmp_path / "out.md"
+    pa.write_md(str(md), result)
+    text = md.read_text(encoding="utf-8")
+    assert "- position_rescued: 1" in text
+    assert "- usable: 1" in text
