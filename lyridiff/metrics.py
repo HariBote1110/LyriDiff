@@ -48,10 +48,8 @@ def score_songs(hyp_songs: Mapping, ref_songs: Mapping) -> dict:
     where the reference is not is counted in empty_hyp_lines and still scored.
     """
     mismatches = line_count_mismatches(hyp_songs, ref_songs)
-    scorable = sorted(
-        (i for i in set(hyp_songs) & set(ref_songs) if i not in set(mismatches)),
-        key=str,
-    )
+    bad = set(mismatches)
+    scorable = sorted((i for i in set(hyp_songs) & set(ref_songs) if i not in bad), key=str)
 
     hyps: list[str] = []
     refs: list[str] = []
