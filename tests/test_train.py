@@ -15,7 +15,7 @@ import lyridiff.train as train_mod
 from lyridiff.cli.train import main as cli_main
 from lyridiff.config import MASK_ID, CanvasConfig
 from lyridiff.data import SongWindowDataset, collate
-from lyridiff.model import LyriDiffModel
+from lyridiff.model import Denoiser, LyriDiffModel
 from lyridiff.config import preset as make_preset
 from lyridiff.shards import Bundle, write_bundle
 from lyridiff.train import (
@@ -293,14 +293,14 @@ def test_pairs_and_mixed_modes_run(tmp_path):
 
 def test_non_finite_loss_writes_fail_and_reraises(tmp_path, monkeypatch):
     bundle = make_bundle(tmp_path / "b", seed=11)
-    original = train_mod.mdlm_loss
+    original = train_mod.mdlm_loss_masked
 
     def nan_loss(*args, **kwargs):
         out = original(*args, **kwargs)
         out["loss"] = out["loss"] * float("nan")
         return out
 
-    monkeypatch.setattr(train_mod, "mdlm_loss", nan_loss)
+    monkeypatch.setattr(train_mod, "mdlm_loss_masked", nan_loss)
     cfg = make_cfg(tmp_path / "ckpt", bundle)
     with pytest.raises(FloatingPointError):
         train(cfg)
@@ -338,3 +338,31 @@ def test_cli_main_returns_zero(tmp_path, capsys):
     assert cli_main(argv) == 0
     out = capsys.readouterr().out.strip().splitlines()[-1]
     assert json.loads(out) == {"step": 2, "resumed_from": None}
+
+
+def test_train_and_validation_never_build_full_logits(tmp_path, monkeypatch):
+    bundle = make_bundle(tmp_path / "b", seed=13)
+    val = make_bundle(tmp_path / "v", seed=14)
+
+    def no_full_logits(self, *args, **kwargs):
+        raise AssertionError("full (B, L, V) logits were built")
+
+    monkeypatch.setattr(Denoiser, "forward", no_full_logits)
+    cfg = make_cfg(tmp_path / "ckpt", bundle, total_steps=2, val_bundle=val, val_every=1, val_batches=2)
+    assert train(cfg) == {"step": 2, "resumed_from": None}
+    assert (Path(cfg.ckpt_dir) / "DONE").exists()
+    assert any("val_loss" in rec for rec in read_log(Path(cfg.ckpt_dir)))
+
+
+def test_step_without_masked_positions_runs(tmp_path, monkeypatch):
+    bundle = make_bundle(tmp_path / "b", seed=15)
+    real_corrupt = train_mod.corrupt
+
+    def nothing_masked(tgt, target_pos, t, generator):
+        real_corrupt(tgt, target_pos, t, generator)
+        return tgt.clone(), torch.zeros_like(target_pos)
+
+    monkeypatch.setattr(train_mod, "corrupt", nothing_masked)
+    cfg = make_cfg(tmp_path / "ckpt", bundle, total_steps=2)
+    assert train(cfg) == {"step": 2, "resumed_from": None}
+    assert all(math.isfinite(rec["loss"]) for rec in read_log(Path(cfg.ckpt_dir)))

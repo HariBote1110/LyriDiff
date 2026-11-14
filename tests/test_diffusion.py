@@ -10,6 +10,7 @@ from lyridiff.diffusion import (
     corrupt,
     line_positions,
     mdlm_loss,
+    mdlm_loss_masked,
     remaining_masks,
     sample,
     sample_context,
@@ -485,3 +486,76 @@ def test_sample_ties_commit_lower_positions_first():
     n_commit = L - remaining_masks(L, 1, steps)
     committed = (first_after != MASK_ID).nonzero(as_tuple=True)[0]
     assert committed.tolist() == list(range(n_commit))
+
+
+# ---------------------------------------------------------------- mdlm_loss_masked
+
+_METRIC_KEYS = ("loss", "ce", "acc", "ce_text", "acc_text")
+_COUNT_KEYS = ("n_masked", "n_masked_text")
+
+
+def _assert_same_loss_dict(a: dict, b: dict) -> None:
+    for k in _METRIC_KEYS:
+        assert float(a[k]) == pytest.approx(float(b[k]), rel=1e-5, abs=1e-6), k
+    for k in _COUNT_KEYS:
+        assert int(a[k]) == int(b[k]), k
+
+
+@pytest.mark.parametrize("seed", [0, 1, 2, 3])
+def test_mdlm_loss_masked_equals_full_loss_on_masked_rows(seed):
+    logits, tgt, masked, target_pos, t = _loss_inputs(seed)
+    full = mdlm_loss(logits, tgt, masked, target_pos, t)
+    part = mdlm_loss_masked(logits[masked], tgt, masked, target_pos, t)
+    _assert_same_loss_dict(part, full)
+
+
+def test_mdlm_loss_masked_equals_full_loss_with_pad_targets():
+    logits, tgt, masked, target_pos, t = _loss_inputs(6)
+    tgt = tgt.clone()
+    tgt[:, :4] = PAD_ID
+    masked = masked.clone()
+    masked[:, :4] = True
+    full = mdlm_loss(logits, tgt, masked, target_pos, t)
+    part = mdlm_loss_masked(logits[masked], tgt, masked, target_pos, t)
+    assert 0 < int(part["n_masked_text"]) < int(part["n_masked"])
+    _assert_same_loss_dict(part, full)
+
+
+def test_mdlm_loss_masked_equals_full_loss_when_all_masked_targets_are_pad():
+    logits, tgt, masked, target_pos, t = _loss_inputs(7)
+    tgt = torch.full_like(tgt, PAD_ID)
+    masked = masked.clone()
+    masked[0, 0] = True
+    full = mdlm_loss(logits, tgt, masked, target_pos, t)
+    part = mdlm_loss_masked(logits[masked], tgt, masked, target_pos, t)
+    assert int(part["n_masked_text"]) == 0
+    assert float(part["ce_text"]) == 0.0 and float(part["acc_text"]) == 0.0
+    _assert_same_loss_dict(part, full)
+
+
+def test_mdlm_loss_masked_nothing_masked_is_zero_and_finite():
+    logits, tgt, _, target_pos, t = _loss_inputs(3)
+    masked = torch.zeros_like(target_pos)
+    logits = logits.clone().requires_grad_(True)
+    out = mdlm_loss_masked(logits[masked], tgt, masked, target_pos, t)
+    assert float(out["loss"]) == 0.0
+    assert torch.isfinite(out["loss"])
+    assert out["n_masked"] == 0 and out["n_masked_text"] == 0
+    for k in ("ce", "acc", "ce_text", "acc_text"):
+        assert float(out[k]) == 0.0, k
+    out["loss"].backward()  # depends on the (empty) logits, so backward must not fail
+
+
+def test_mdlm_loss_masked_gradient_matches_full_path():
+    logits, tgt, masked, target_pos, t = _loss_inputs(4)
+    full_logits = logits.clone().requires_grad_(True)
+    mdlm_loss(full_logits, tgt, masked, target_pos, t)["loss"].backward()
+
+    part_logits = logits.clone().requires_grad_(True)
+    out = mdlm_loss_masked(part_logits[masked], tgt, masked, target_pos, t)
+    out["loss"].backward()
+    assert part_logits.grad is not None
+    assert torch.allclose(part_logits.grad, full_logits.grad, rtol=1e-5, atol=1e-7)
+    assert bool((part_logits.grad[~masked] == 0).all())
+    assert bool((part_logits.grad[..., MASK_ID] == 0).all())
+    assert bool((part_logits.grad[masked] != 0).any())

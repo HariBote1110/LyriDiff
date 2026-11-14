@@ -5,6 +5,7 @@ from pathlib import Path
 
 import pytest
 import torch
+import torch.nn.functional as F
 
 from lyridiff.config import CanvasConfig, ModelConfig, preset
 from lyridiff.model import Denoiser, Encoder, LyriDiffModel, count_unique_params
@@ -216,3 +217,45 @@ def test_parity_with_reference_implementation():
 
     assert (mem - ref_mem).abs().max() < 1e-5
     assert (logits - ref_logits).abs().max() < 1e-5
+
+
+# ---------------------------------------------------------------- hidden / project split
+
+
+def _manual_denoiser_logits(denoiser, tgt_ids, memory):
+    """Reference: the forward pass written out from the submodules (tied output layer)."""
+    x = denoiser.tok(tgt_ids) + denoiser.pos
+    for blk in denoiser.blocks:
+        x = blk(x, memory)
+    x = denoiser.ln_f(x)
+    return F.linear(x, denoiser.tok.weight)
+
+
+def test_denoiser_forward_equals_project_of_hidden(tiny_cfg, model):
+    src = _ids(tiny_cfg, batch=2, seed=20)
+    tgt = _ids(tiny_cfg, batch=2, seed=21)
+    with torch.no_grad():
+        memory = model.encoder(src)
+        h = model.denoiser.hidden(tgt, memory)
+        assert h.shape == (2, tiny_cfg.canvas.length, tiny_cfg.d)
+        full = model.denoiser(tgt, memory)
+        assert torch.equal(full, _manual_denoiser_logits(model.denoiser, tgt, memory))
+        assert torch.equal(full, model.denoiser.project(h))
+
+
+def test_project_accepts_any_leading_shape(tiny_cfg, model):
+    with torch.no_grad():
+        h = torch.randn(3, 5, tiny_cfg.d)
+        assert model.denoiser.project(h).shape == (3, 5, VOCAB)
+        assert model.denoiser.project(h[0, 1]).shape == (VOCAB,)
+        assert torch.equal(model.denoiser.project(h[1, :2]), model.denoiser.project(h)[1, :2])
+
+
+def test_forward_hidden_is_encoder_then_denoiser_hidden(tiny_cfg, model):
+    src = _ids(tiny_cfg, batch=2, seed=22)
+    tgt = _ids(tiny_cfg, batch=2, seed=23)
+    with torch.no_grad():
+        h = model.forward_hidden(src, tgt)
+        assert h.shape == (2, tiny_cfg.canvas.length, tiny_cfg.d)
+        assert torch.equal(h, model.denoiser.hidden(tgt, model.encoder(src)))
+        assert torch.equal(model(src, tgt), model.denoiser.project(h))
