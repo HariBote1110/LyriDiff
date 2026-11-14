@@ -111,8 +111,9 @@ def test_song_window_excludes_overlong_src_or_tgt(tmp_path):
 
 
 def test_song_window_tensor_format(tmp_path):
-    bundle = build(tmp_path, make_songs(seed=11, n_songs=5))
+    bundle = build(tmp_path, make_songs(seed=11, n_songs=5, max_len=4))
     ds = SongWindowDataset(bundle, CANVAS)
+    assert len(ds) > 0
     item = ds[0]
     assert item["src"].dtype == torch.int64 and item["tgt"].dtype == torch.int64
     assert item["src"].shape == (K * S,) and item["tgt"].shape == (K * S,)
