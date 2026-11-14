@@ -1,0 +1,428 @@
+"""Tests for lyridiff/diffusion.py (see markdown/model-spec.md, section 5)."""
+
+import math
+
+import pytest
+import torch
+
+from lyridiff.config import MASK_ID, PAD_ID, CanvasConfig
+from lyridiff.diffusion import (
+    corrupt,
+    line_positions,
+    mdlm_loss,
+    remaining_masks,
+    sample,
+    sample_context,
+    sample_t,
+)
+
+CANVAS = CanvasConfig(k_lines=4, slot_len=5)
+S = CANVAS.slot_len
+L = CANVAS.length  # 20
+V = 20
+
+
+def _gen(seed: int) -> torch.Generator:
+    return torch.Generator().manual_seed(seed)
+
+
+def _lines_to_bool(lines: list[int]) -> torch.Tensor:
+    out = torch.zeros(L, dtype=torch.bool)
+    for k in lines:
+        out[k * S : (k + 1) * S] = True
+    return out
+
+
+def _random_target_pos(g: torch.Generator, batch: int) -> torch.Tensor:
+    pos = torch.rand(batch, L, generator=g) < 0.6
+    pos[2] = False  # one item without target positions
+    pos[0, 0] = True  # ensure items 0 and 1 are non-empty
+    pos[1, 3] = True
+    return pos
+
+
+# ---------------------------------------------------------------- line_positions
+
+
+def test_line_positions_hand_enumerated_cases():
+    n_lines = torch.tensor([3, 3, 4, 1, 4, 1])
+    n_ctx = torch.tensor([1, 0, 3, 0, 4, 1])
+    # (context lines, target lines) for each item, enumerated by hand.
+    expected = [
+        ([0], [1, 2]),  # 3 lines, 1 context: line 3 is an empty slot
+        ([], [0, 1, 2]),  # no context: every real line is a target
+        ([0, 1, 2], [3]),  # 4 lines, 3 context
+        ([], [0]),  # a single real line, no context
+        ([0, 1, 2, 3], []),  # all lines are context, nothing to predict
+        ([0], []),  # a single real line used as context
+    ]
+    ctx, tgt = line_positions(n_lines, n_ctx, CANVAS)
+    assert ctx.shape == (6, L) and tgt.shape == (6, L)
+    for b, (exp_ctx, exp_tgt) in enumerate(expected):
+        assert torch.equal(ctx[b], _lines_to_bool(exp_ctx)), b
+        assert torch.equal(tgt[b], _lines_to_bool(exp_tgt)), b
+
+
+def test_line_positions_context_and_target_never_overlap_and_empty_slots_false():
+    n_lines = torch.tensor([1, 2, 3, 4])
+    n_ctx = torch.tensor([0, 1, 2, 0])
+    ctx, tgt = line_positions(n_lines, n_ctx, CANVAS)
+    assert not (ctx & tgt).any()
+    for b, n in enumerate(n_lines.tolist()):
+        empty = _lines_to_bool(list(range(n, CANVAS.k_lines)))
+        assert not ctx[b][empty].any()
+        assert not tgt[b][empty].any()
+
+
+# ---------------------------------------------------------------- sample_context
+
+
+def test_sample_context_single_line_is_always_zero():
+    n = torch.ones(50, dtype=torch.long)
+    c = sample_context(n, _gen(0))
+    assert torch.equal(c, torch.zeros_like(c))
+
+
+def test_sample_context_range_and_distribution():
+    n = torch.full((4000,), 4, dtype=torch.long)
+    c = sample_context(n, _gen(0))
+    assert int(c.min()) >= 0 and int(c.max()) <= 3
+    frac_zero = float((c == 0).float().mean())
+    assert abs(frac_zero - 0.5) < 0.03
+    nonzero = set(c[c > 0].tolist())
+    assert nonzero == {1, 2, 3}
+
+
+def test_sample_context_respects_per_item_limits():
+    n = torch.tensor([1, 2, 5] * 1000, dtype=torch.long)
+    c = sample_context(n, _gen(3))
+    assert bool((c <= (n - 1).clamp(min=0)).all())
+    assert bool((c >= 0).all())
+    assert bool((c[n == 1] == 0).all())
+
+
+# ---------------------------------------------------------------- sample_t
+
+
+def test_sample_t_range():
+    t = sample_t(64, _gen(0), t_min=1e-3)
+    assert t.shape == (64,)
+    assert float(t.min()) >= 1e-3
+    assert float(t.max()) <= 1.0
+
+
+def test_sample_t_is_stratified():
+    batch, t_min = 8, 1e-3
+    t = sample_t(batch, _gen(5), t_min=t_min).double()
+    raw = (t - t_min) / (1 - t_min)  # back to the unit interval
+    bins = torch.floor(raw * batch).long().clamp(max=batch - 1)
+    # exactly one value in each of the B equal sub-intervals, in order i = 0..B-1
+    assert sorted(bins.tolist()) == list(range(batch))
+    # consecutive values are exactly 1/B apart modulo 1 (before the t_min map)
+    diffs = torch.remainder(raw[1:] - raw[:-1], 1.0)
+    assert torch.allclose(diffs, torch.full_like(diffs, 1.0 / batch), atol=1e-6)
+
+
+def test_sample_t_same_seed_same_values():
+    a = sample_t(16, _gen(9))
+    b = sample_t(16, _gen(9))
+    c = sample_t(16, _gen(10))
+    assert torch.equal(a, b)
+    assert not torch.equal(a, c)
+
+
+# ---------------------------------------------------------------- corrupt
+
+
+def test_corrupt_outside_target_unchanged_and_masked_subset_of_target():
+    g = _gen(0)
+    tgt = torch.randint(6, V, (4, L), generator=g)
+    target_pos = torch.rand(4, L, generator=g) < 0.5
+    t = torch.tensor([0.2, 0.5, 0.8, 0.9])
+    noisy, masked = corrupt(tgt, target_pos, t, _gen(1))
+    assert not (masked & ~target_pos).any()
+    assert torch.equal(noisy[~target_pos], tgt[~target_pos])
+    assert torch.equal(noisy[masked], torch.full_like(noisy[masked], MASK_ID))
+    assert torch.equal(noisy[~masked], tgt[~masked])
+
+
+def test_corrupt_with_t_one_masks_every_target_position_including_pad():
+    tgt = torch.full((2, L), 7, dtype=torch.long)
+    tgt[:, :5] = PAD_ID  # PAD inside a target line can also be masked
+    target_pos = torch.ones(2, L, dtype=torch.bool)
+    target_pos[1, 10:] = False
+    t = torch.ones(2)
+    noisy, masked = corrupt(tgt, target_pos, t, _gen(2))
+    assert torch.equal(masked, target_pos)
+    assert bool((noisy[target_pos] == MASK_ID).all())
+    assert bool((noisy[1, 10:] == 7).all())
+
+
+def test_corrupt_with_t_min_masks_almost_nothing():
+    tgt = torch.full((2, 20), 7, dtype=torch.long)
+    target_pos = torch.ones(2, 20, dtype=torch.bool)
+    t = torch.full((2,), 1e-3)
+    _, masked = corrupt(tgt, target_pos, t, _gen(4))
+    assert int(masked.sum()) <= 2
+
+
+def test_corrupt_empirical_mask_rate_matches_t():
+    B, Lc, t_val = 64, 1000, 0.3
+    tgt = torch.full((B, Lc), 7, dtype=torch.long)
+    target_pos = torch.ones(B, Lc, dtype=torch.bool)
+    t = torch.full((B,), t_val)
+    _, masked = corrupt(tgt, target_pos, t, _gen(6))
+    rate = float(masked.float().mean())
+    assert abs(rate - t_val) < 0.01
+
+
+def test_corrupt_same_seed_same_mask():
+    tgt = torch.full((3, L), 7, dtype=torch.long)
+    target_pos = torch.ones(3, L, dtype=torch.bool)
+    t = torch.tensor([0.1, 0.5, 0.9])
+    _, m1 = corrupt(tgt, target_pos, t, _gen(11))
+    _, m2 = corrupt(tgt, target_pos, t, _gen(11))
+    assert torch.equal(m1, m2)
+
+
+# ---------------------------------------------------------------- mdlm_loss
+
+
+def _ref_mdlm(logits, tgt, masked, target_pos, t):
+    """Slow reference: explicit Python loops, double precision."""
+    B, Lc, Vs = logits.shape
+    total, ce_sum, correct, cnt = 0.0, 0.0, 0, 0
+    for b in range(B):
+        for p in range(Lc):
+            if not masked[b, p]:
+                continue
+            row = [float(logits[b, p, v]) for v in range(Vs)]
+            row[MASK_ID] = -1e9
+            m = max(row)
+            lse = m + math.log(sum(math.exp(x - m) for x in row))
+            ce = lse - row[int(tgt[b, p])]
+            total += ce / float(t[b])
+            ce_sum += ce
+            cnt += 1
+            if max(range(Vs), key=lambda v: row[v]) == int(tgt[b, p]):
+                correct += 1
+    denom = max(1, int(target_pos.sum()))
+    return {
+        "loss": total / denom,
+        "ce": ce_sum / cnt if cnt else 0.0,
+        "acc": correct / cnt if cnt else 0.0,
+        "n_masked": cnt,
+    }
+
+
+def _loss_inputs(seed: int):
+    g = _gen(seed)
+    B = 3
+    logits = torch.randn(B, L, V, generator=g)
+    tgt = torch.randint(6, V, (B, L), generator=g)
+    target_pos = _random_target_pos(g, B)
+    masked = (torch.rand(B, L, generator=g) < 0.5) & target_pos
+    masked[0, 0] = True
+    t = sample_t(B, g)
+    return logits, tgt, masked, target_pos, t
+
+
+def test_mdlm_loss_matches_slow_reference():
+    logits, tgt, masked, target_pos, t = _loss_inputs(0)
+    out = mdlm_loss(logits, tgt, masked, target_pos, t)
+    ref = _ref_mdlm(logits, tgt, masked, target_pos, t)
+    assert float(out["loss"]) == pytest.approx(ref["loss"], rel=1e-5, abs=1e-6)
+    assert float(out["ce"]) == pytest.approx(ref["ce"], rel=1e-5, abs=1e-6)
+    assert float(out["acc"]) == pytest.approx(ref["acc"], abs=1e-9)
+    assert out["n_masked"] == ref["n_masked"]
+
+
+def test_mdlm_loss_does_not_modify_input_logits():
+    logits, tgt, masked, target_pos, t = _loss_inputs(1)
+    before = logits.clone()
+    mdlm_loss(logits, tgt, masked, target_pos, t)
+    assert torch.equal(logits, before)
+
+
+def test_mdlm_loss_mask_logit_never_wins():
+    logits, tgt, masked, target_pos, t = _loss_inputs(2)
+    logits[..., MASK_ID] = 1e4  # would dominate if not suppressed
+    tgt = tgt.clamp(min=6)  # targets are never the mask token
+    out = mdlm_loss(logits, tgt, masked, target_pos, t)
+    ref = _ref_mdlm(logits, tgt, masked, target_pos, t)
+    assert float(out["ce"]) == pytest.approx(ref["ce"], rel=1e-5, abs=1e-6)
+    assert float(out["acc"]) == pytest.approx(ref["acc"], abs=1e-9)
+    assert torch.isfinite(out["loss"])
+
+
+def test_mdlm_loss_nothing_masked_is_zero_and_finite():
+    logits, tgt, _, target_pos, t = _loss_inputs(3)
+    masked = torch.zeros_like(target_pos)
+    out = mdlm_loss(logits, tgt, masked, target_pos, t)
+    assert float(out["loss"]) == 0.0
+    assert torch.isfinite(out["loss"])
+    assert float(out["ce"]) == 0.0
+    assert float(out["acc"]) == 0.0
+    assert out["n_masked"] == 0
+
+
+def test_mdlm_loss_gradient_only_at_masked_positions():
+    logits, tgt, masked, target_pos, t = _loss_inputs(4)
+    logits = logits.clone().requires_grad_(True)
+    out = mdlm_loss(logits, tgt, masked, target_pos, t)
+    out["loss"].backward()
+    grad = logits.grad
+    assert grad is not None
+    assert bool((grad[~masked] == 0).all())
+    assert bool((grad[..., MASK_ID] == 0).all())
+    assert bool((grad[masked] != 0).any())
+
+
+@pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
+def test_mdlm_loss_low_precision_logits_are_finite(dtype):
+    logits, tgt, masked, target_pos, t = _loss_inputs(5)
+    out = mdlm_loss(logits.to(dtype), tgt, masked, target_pos, t)
+    assert torch.isfinite(out["loss"])
+    assert torch.isfinite(out["ce"])
+    assert torch.isfinite(out["acc"])
+
+
+# ---------------------------------------------------------------- remaining_masks
+
+
+@pytest.mark.parametrize("m_total, steps", [(1, 4), (20, 16), (37, 5), (100, 16)])
+def test_remaining_masks_monotone_and_zero_at_end(m_total, steps):
+    values = [remaining_masks(m_total, n, steps) for n in range(steps + 1)]
+    assert all(a >= b for a, b in zip(values, values[1:]))
+    assert values[-1] == 0
+    assert values[0] == m_total
+
+
+@pytest.mark.parametrize("m_total, step, steps", [(20, 1, 4), (37, 2, 5), (100, 8, 16), (7, 3, 16)])
+def test_remaining_masks_matches_formula(m_total, step, steps):
+    expected = math.ceil(m_total * math.cos(math.pi / 2 * step / steps))
+    assert remaining_masks(m_total, step, steps) == expected
+
+
+# ---------------------------------------------------------------- sample
+
+
+def _random_init(g: torch.Generator, batch: int) -> torch.Tensor:
+    return torch.randint(6, V, (batch, L), generator=g)
+
+
+def _oracle(favoured_fn, snapshots: list):
+    """Denoiser that puts high logit on favoured_fn(call_index, x) and records x at each call."""
+
+    def denoise(x: torch.Tensor) -> torch.Tensor:
+        snapshots.append(x.clone())
+        fav = favoured_fn(len(snapshots) - 1, x)
+        logits = torch.zeros(x.shape[0], x.shape[1], V)
+        logits.scatter_(-1, fav.unsqueeze(-1), 10.0)
+        return logits
+
+    return denoise
+
+
+def test_sample_recovers_target_and_keeps_context():
+    g = _gen(20)
+    B = 3
+    target = torch.randint(6, V, (B, L), generator=g)
+    target_pos = _random_target_pos(g, B)
+    init = _random_init(g, B)
+    calls: list = []
+    out = sample(_oracle(lambda i, x: target, calls), init, target_pos, steps=16)
+    assert len(calls) == 16
+    assert torch.equal(out[target_pos], target[target_pos])
+    assert torch.equal(out[~target_pos], init[~target_pos])
+    assert not bool((out == MASK_ID).any())
+
+
+def test_sample_mask_counts_follow_remaining_masks():
+    g = _gen(21)
+    B, steps = 3, 6
+    target = torch.randint(6, V, (B, L), generator=g)
+    target_pos = _random_target_pos(g, B)
+    init = _random_init(g, B)
+    calls: list = []
+    sample(_oracle(lambda i, x: target, calls), init, target_pos, steps=steps)
+    M = target_pos.sum(dim=1).tolist()
+    assert len(calls) == steps
+    for n_done, x in enumerate(calls):
+        counts = ((x == MASK_ID) & target_pos).sum(dim=1).tolist()
+        assert counts == [remaining_masks(m, n_done, steps) for m in M], n_done
+
+
+def test_sample_committed_tokens_never_change():
+    g = _gen(22)
+    B, steps = 2, 8
+    target = torch.randint(6, V, (B, L), generator=g)
+    target_pos = _random_target_pos(g, B)
+    init = _random_init(g, B)
+    calls: list = []
+
+    def changing(i, x):
+        # predictions change on every call, so a committed token must be protected
+        return 6 + (target - 6 + i) % (V - 6)
+
+    out = sample(_oracle(changing, calls), init, target_pos, steps=steps)
+    snapshots = calls + [out]
+    for prev, nxt in zip(snapshots, snapshots[1:]):
+        committed = (prev != MASK_ID) & target_pos
+        assert torch.equal(nxt[committed], prev[committed])
+    assert not bool((out == MASK_ID).any())
+
+
+def test_sample_item_without_targets_is_unchanged():
+    g = _gen(23)
+    B = 2
+    target = torch.randint(6, V, (B, L), generator=g)
+    target_pos = torch.zeros(B, L, dtype=torch.bool)
+    target_pos[1] = _random_target_pos(g, B)[0]
+    init = _random_init(g, B)
+    init[0, 3] = MASK_ID  # outside target positions: must be returned unchanged
+    calls: list = []
+    out = sample(_oracle(lambda i, x: target, calls), init, target_pos, steps=4)
+    assert torch.equal(out[0], init[0])
+    assert torch.equal(out[1][target_pos[1]], target[1][target_pos[1]])
+
+
+def _single_item_confidence_run(a: torch.Tensor, steps: int):
+    """One item, all positions targets; token 6 favoured with logit a[p] (confidence rises with a)."""
+    target_pos = torch.ones(1, L, dtype=torch.bool)
+    init = torch.full((1, L), 7, dtype=torch.long)
+    snapshots: list = []
+
+    def denoise(x):
+        snapshots.append(x.clone())
+        logits = torch.zeros(1, L, V)
+        logits[0, :, 6] = a
+        return logits
+
+    out = sample(denoise, init, target_pos, steps=steps)
+    return snapshots + [out]
+
+
+def test_sample_commits_most_confident_positions_first():
+    g = _gen(24)
+    a = (torch.randperm(L, generator=g).float() * 0.1) + 1.0  # distinct confidences
+    steps = 4
+    snaps = _single_item_confidence_run(a, steps)
+    for k in range(steps):
+        before = snaps[k][0]
+        after = snaps[k + 1][0]
+        masked_before = (before == MASK_ID).nonzero(as_tuple=True)[0]
+        committed = masked_before[(after[masked_before] != MASK_ID)]
+        n_commit = committed.numel()
+        top = torch.argsort(a[masked_before], descending=True)[:n_commit]
+        assert set(committed.tolist()) == set(masked_before[top].tolist()), k
+
+
+def test_sample_ties_commit_lower_positions_first():
+    steps = 4
+    a = torch.full((L,), 1.0)
+    snaps = _single_item_confidence_run(a, steps)
+    first_after = snaps[1][0]
+    n_commit = L - remaining_masks(L, 1, steps)
+    committed = (first_after != MASK_ID).nonzero(as_tuple=True)[0]
+    assert committed.tolist() == list(range(n_commit))
