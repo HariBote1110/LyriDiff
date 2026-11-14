@@ -46,10 +46,11 @@ def _song_pairs(path: str) -> Callable[[], Iterator[tuple[str, str]]]:
     return pairs
 
 
-def _process_file(make_pairs, out_f, budget: int, rng: random.Random) -> dict:
+def _process_file(make_pairs, out_f, budget: int, rng: random.Random) -> tuple[dict, int]:
+    """Write the kept pairs of one input file; return (per-file counts, lines written)."""
     total = sum(1 for _ in make_pairs())
     keep_p = 1.0 if budget <= 0 or total <= budget else budget / total
-    seen = kept = 0
+    seen = kept = lines = 0
     for en, ja in make_pairs():
         seen += 1
         if keep_p < 1.0 and rng.random() >= keep_p:
@@ -59,11 +60,8 @@ def _process_file(make_pairs, out_f, budget: int, rng: random.Random) -> dict:
             norm = _normalise(text)
             if norm:
                 out_f.write(norm + "\n")
-                _COUNT["lines"] += 1
-    return {"pairs_seen": seen, "pairs_kept": kept}
-
-
-_COUNT = {"lines": 0}
+                lines += 1
+    return {"pairs_seen": seen, "pairs_kept": kept}, lines
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -73,16 +71,20 @@ def main(argv: list[str] | None = None) -> int:
         parser.error("at least one --tsv or --songs-jsonl input is required")
 
     rng = random.Random(args.seed)
-    _COUNT["lines"] = 0
     out = Path(args.out)
     out.parent.mkdir(parents=True, exist_ok=True)
     tsv_stats, song_stats = [], []
+    lines_written = 0
     try:
         with open(out, "w", encoding="utf-8") as out_f:
             for path in args.tsv:
-                tsv_stats.append(_process_file(_tsv_pairs(path), out_f, args.max_pairs_per_file, rng))
+                stats, n = _process_file(_tsv_pairs(path), out_f, args.max_pairs_per_file, rng)
+                tsv_stats.append(stats)
+                lines_written += n
             for path in args.songs_jsonl:
-                song_stats.append(_process_file(_song_pairs(path), out_f, args.max_pairs_per_file, rng))
+                stats, n = _process_file(_song_pairs(path), out_f, args.max_pairs_per_file, rng)
+                song_stats.append(stats)
+                lines_written += n
     except ValueError as exc:
         # Messages from the readers carry line numbers only, never text.
         print(f"error: {exc}", file=sys.stderr)
@@ -91,7 +93,7 @@ def main(argv: list[str] | None = None) -> int:
     print(json.dumps({
         "tsv_files": tsv_stats,
         "songs_files": song_stats,
-        "lines_written": _COUNT["lines"],
+        "lines_written": lines_written,
     }))
     return 0
 
