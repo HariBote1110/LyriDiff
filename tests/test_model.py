@@ -8,7 +8,7 @@ import torch
 import torch.nn.functional as F
 
 from lyridiff.config import CanvasConfig, ModelConfig, preset
-from lyridiff.model import Denoiser, Encoder, LyriDiffModel, count_unique_params
+from lyridiff.model import Attention, Denoiser, Encoder, LyriDiffModel, count_unique_params, set_fused_attention
 
 REF_TOOLS_DIR = Path(__file__).resolve().parents[1] / "ane_export_research" / "tools"
 
@@ -190,7 +190,8 @@ def _load_reference_weights(model, ref_enc, ref_dec):
     model.load_state_dict(new)
 
 
-def test_parity_with_reference_implementation():
+@pytest.mark.parametrize(("fused", "tol"), [(False, 1e-5), (True, 1e-5)])
+def test_parity_with_reference_implementation(fused, tol):
     sys.path.insert(0, str(REF_TOOLS_DIR))
     try:
         import model as ref  # ane_export_research/tools/model.py（計測済みの plain 構成）
@@ -205,6 +206,7 @@ def test_parity_with_reference_implementation():
     model = LyriDiffModel(cfg)
     _load_reference_weights(model, ref_enc, ref_dec)
     model.eval()
+    set_fused_attention(model, fused)
 
     g = torch.Generator().manual_seed(42)
     src = torch.randint(0, cfg.vocab, (3, 16), generator=g)
@@ -215,8 +217,8 @@ def test_parity_with_reference_implementation():
         mem = model.encoder(src)
         logits = model(src, tgt)
 
-    assert (mem - ref_mem).abs().max() < 1e-5
-    assert (logits - ref_logits).abs().max() < 1e-5
+    assert (mem - ref_mem).abs().max() < tol
+    assert (logits - ref_logits).abs().max() < tol
 
 
 # ---------------------------------------------------------------- hidden / project split
@@ -259,3 +261,89 @@ def test_forward_hidden_is_encoder_then_denoiser_hidden(tiny_cfg, model):
         assert h.shape == (2, tiny_cfg.canvas.length, tiny_cfg.d)
         assert torch.equal(h, model.denoiser.hidden(tgt, model.encoder(src)))
         assert torch.equal(model(src, tgt), model.denoiser.project(h))
+
+
+# ---------------------------------------------------------------- fused / hand-written attention
+
+
+def _attentions(module):
+    return [m for m in module.modules() if isinstance(m, Attention)]
+
+
+def test_attention_is_fused_by_default(tiny_cfg, model):
+    atts = _attentions(model)
+    assert len(atts) == tiny_cfg.enc_layers + 2 * tiny_cfg.dec_layers
+    assert all(a.fused for a in atts)
+    assert Attention(tiny_cfg.d).fused is True
+
+
+def test_set_fused_attention_toggles_every_attention(tiny_cfg, model):
+    set_fused_attention(model, False)
+    assert not any(a.fused for a in _attentions(model))
+    set_fused_attention(model.encoder, True)
+    assert all(a.fused for a in _attentions(model.encoder))
+    assert not any(a.fused for a in _attentions(model.denoiser))
+    set_fused_attention(model, True)
+    assert all(a.fused for a in _attentions(model))
+
+
+@pytest.mark.parametrize("cross", [False, True])
+def test_attention_fused_matches_handwritten(tiny_cfg, cross):
+    torch.manual_seed(30)
+    att = Attention(tiny_cfg.d)
+    x = torch.randn(2, tiny_cfg.canvas.length, tiny_cfg.d)
+    kv = torch.randn(2, 24, tiny_cfg.d) if cross else None  # cross-attention は長さが違ってよい
+    with torch.no_grad():
+        att.fused = False
+        hand = att(x, kv)
+        att.fused = True
+        fused = att(x, kv)
+    assert fused.shape == hand.shape
+    assert (fused - hand).abs().max() < 1e-5
+
+
+def test_encoder_denoiser_and_model_match_across_modes(tiny_cfg, model):
+    src = _ids(tiny_cfg, batch=2, seed=40)
+    tgt = _ids(tiny_cfg, batch=2, seed=41)
+    with torch.no_grad():
+        set_fused_attention(model, False)
+        mem_hand = model.encoder(src)
+        logits_hand = model.denoiser(tgt, mem_hand)
+        full_hand = model(src, tgt)
+        set_fused_attention(model, True)
+        mem_fused = model.encoder(src)
+        logits_fused = model.denoiser(tgt, mem_hand)  # 同じ memory で比べる
+        full_fused = model(src, tgt)
+    assert (mem_fused - mem_hand).abs().max() < 1e-5
+    assert (logits_fused - logits_hand).abs().max() < 1e-5
+    assert (full_fused - full_hand).abs().max() < 1e-5
+
+
+def test_gradients_match_across_modes(tiny_cfg, model):
+    src = _ids(tiny_cfg, batch=2, seed=42)
+    tgt = _ids(tiny_cfg, batch=2, seed=43)
+    grads = {}
+    for fused in (False, True):
+        set_fused_attention(model, fused)
+        model.zero_grad(set_to_none=True)
+        model(src, tgt).square().mean().backward()
+        grads[fused] = {n: p.grad.detach().clone() for n, p in model.named_parameters()}
+    assert grads[False].keys() == grads[True].keys()
+    for name, g_hand in grads[False].items():
+        g_fused = grads[True][name]
+        scale = g_hand.abs().max().clamp_min(1e-12)
+        assert (g_fused - g_hand).abs().max() <= 1e-4 * scale, name
+
+
+def test_state_dict_keys_do_not_depend_on_mode(tiny_cfg):
+    torch.manual_seed(0)
+    model = LyriDiffModel(tiny_cfg)
+    keys_fused = list(model.state_dict().keys())
+    set_fused_attention(model, False)
+    assert list(model.state_dict().keys()) == keys_fused
+    assert not any("fused" in k for k in keys_fused)
+    # 構造から求めた期待キー: 各 Attention は q/k/v/o の weight と bias を持つ。
+    n_att = tiny_cfg.enc_layers + 2 * tiny_cfg.dec_layers
+    for proj in ("q", "k", "v", "o"):
+        for leaf in ("weight", "bias"):
+            assert sum(k.endswith(f".{proj}.{leaf}") for k in keys_fused) == n_att

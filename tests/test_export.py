@@ -13,7 +13,7 @@ import pytest
 import torch
 
 from lyridiff.config import CanvasConfig, preset
-from lyridiff.model import LyriDiffModel
+from lyridiff.model import Attention, LyriDiffModel, set_fused_attention
 
 CANVAS = CanvasConfig(k_lines=2, slot_len=8)  # L = 16
 SRC_NAME = "src_ids"
@@ -27,6 +27,7 @@ def parts():
     torch.manual_seed(0)
     cfg = preset("tiny", vocab=500, canvas=CANVAS)
     model = LyriDiffModel(cfg).eval()
+    set_fused_attention(model, False)  # 書き出しは手書きの matmul + softmax の経路を使う
     L = cfg.canvas.length
     g = torch.Generator().manual_seed(1)
     src = torch.randint(0, cfg.vocab, (1, L), generator=g, dtype=torch.int64).to(torch.int32)
@@ -73,6 +74,23 @@ def test_onnx_denoiser_matches_pytorch(parts, tmp_path):
     _export_onnx(model.denoiser, (tgt, memory), [TGT_NAME, MEM_NAME], [LOGITS_NAME], path)
     got = _ort_run(path, {TGT_NAME: tgt.numpy(), MEM_NAME: memory.numpy()})
     assert np.abs(got - logits.numpy()).max() < 1e-4
+
+
+def test_onnx_denoiser_graph_uses_handwritten_attention(parts, tmp_path):
+    import onnx
+
+    model, _, tgt, memory, _ = parts
+    path = tmp_path / "denoiser_ops.onnx"
+    _export_onnx(model.denoiser, (tgt, memory), [TGT_NAME, MEM_NAME], [LOGITS_NAME], path)
+    ops = {n.op_type for n in onnx.load(str(path), load_external_data=False).graph.node}
+    assert {"MatMul", "Softmax"} <= ops
+    assert not any("ttention" in op for op in ops)  # 融合された注意演算子が混入していないこと
+
+
+def test_export_fixture_uses_handwritten_attention_everywhere(parts):
+    model, _, _, _, _ = parts
+    atts = [m for m in model.modules() if isinstance(m, Attention)]
+    assert atts and not any(a.fused for a in atts)
 
 
 def _coreml_available():
