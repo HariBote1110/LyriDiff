@@ -80,14 +80,12 @@ class DecoderBlock(nn.Module):
 class Encoder(nn.Module):
     def __init__(self, tok: nn.Embedding, cfg: ModelConfig):
         super().__init__()
-        self.L = cfg.canvas.length
         self.tok = tok
-        self.pos = nn.Parameter(torch.empty(self.L, cfg.d))
+        self.pos = nn.Parameter(torch.empty(cfg.canvas.length, cfg.d))
         self.blocks = nn.ModuleList(EncoderBlock(cfg.d) for _ in range(cfg.enc_layers))
         self.ln_f = nn.LayerNorm(cfg.d, eps=LN_EPS)
 
     def forward(self, src_ids: torch.Tensor) -> torch.Tensor:
-        assert src_ids.shape[1] == self.L
         x = self.tok(src_ids) + self.pos  # (B, L, d)
         for blk in self.blocks:
             x = blk(x)
@@ -97,14 +95,12 @@ class Encoder(nn.Module):
 class Denoiser(nn.Module):
     def __init__(self, tok: nn.Embedding, cfg: ModelConfig):
         super().__init__()
-        self.L = cfg.canvas.length
         self.tok = tok
-        self.pos = nn.Parameter(torch.empty(self.L, cfg.d))
+        self.pos = nn.Parameter(torch.empty(cfg.canvas.length, cfg.d))
         self.blocks = nn.ModuleList(DecoderBlock(cfg.d) for _ in range(cfg.dec_layers))
         self.ln_f = nn.LayerNorm(cfg.d, eps=LN_EPS)
 
     def forward(self, tgt_ids: torch.Tensor, memory: torch.Tensor) -> torch.Tensor:
-        assert tgt_ids.shape[1] == self.L
         x = self.tok(tgt_ids) + self.pos  # (B, L, d)
         for blk in self.blocks:
             x = blk(x, memory)
