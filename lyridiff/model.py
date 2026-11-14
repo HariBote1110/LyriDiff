@@ -23,6 +23,9 @@ class Attention(nn.Module):
         self.k = nn.Linear(d, d)
         self.v = nn.Linear(d, d)
         self.o = nn.Linear(d, d)
+        # True: F.scaled_dot_product_attention（学習と PyTorch 推論）。
+        # False: 手書きの matmul + softmax（ONNX / CoreML の書き出し用）。
+        self.fused = True
 
     def forward(self, x: torch.Tensor, kv: torch.Tensor | None = None) -> torch.Tensor:
         if kv is None:
@@ -32,10 +35,21 @@ class Attention(nn.Module):
         q = self.q(x).reshape(B, Lq, self.n_heads, HEAD_DIM).transpose(1, 2)
         k = self.k(kv).reshape(B, Lk, self.n_heads, HEAD_DIM).transpose(1, 2)
         v = self.v(kv).reshape(B, Lk, self.n_heads, HEAD_DIM).transpose(1, 2)
-        scores = (q @ k.transpose(-1, -2)) * (HEAD_DIM ** -0.5)
-        p = torch.softmax(scores, dim=-1)
-        out = (p @ v).transpose(1, 2).reshape(B, Lq, self.d)
+        if self.fused:
+            out = F.scaled_dot_product_attention(q, k, v, dropout_p=0.0)
+        else:
+            scores = (q @ k.transpose(-1, -2)) * (HEAD_DIM ** -0.5)
+            p = torch.softmax(scores, dim=-1)
+            out = p @ v
+        out = out.transpose(1, 2).reshape(B, Lq, self.d)
         return self.o(out)
+
+
+def set_fused_attention(module: nn.Module, enabled: bool) -> None:
+    """module 以下の全 Attention の fused を設定する。書き出しでは False にする。"""
+    for m in module.modules():
+        if isinstance(m, Attention):
+            m.fused = enabled
 
 
 class FFN(nn.Module):

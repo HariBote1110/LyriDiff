@@ -50,7 +50,7 @@ tests/            # pytest（`.venv/bin/python -m pytest tests -q`）
 - Denoiser: トークン埋め込み + 学習する位置埋め込み → pre-LN の（自己注意 → cross-attention → FFN）ブロック × Ld → 最終 LN → 埋め込み共有の線形層。出力は `(B, K*S, V)` のロジット。
 - 注意マスクは使わない（`<pad>` も注意に参加する）。自己注意は双方向。時刻（ノイズ量）の入力は無い。
 - ヘッド次元 64、FFN は 4 倍、GELU、LN の eps 1e-5、初期化は std 0.02。
-- 注意は matmul + softmax の手書き（CoreML / ONNX の書き出しを保つため。`F.scaled_dot_product_attention` は使わない）。
+- 注意は `Attention.fused` で切り替える。学習と PyTorch 推論は `F.scaled_dot_product_attention`（既定 `fused=True`）、ONNX / CoreML への書き出しは `set_fused_attention(model, False)` による手書きの matmul + softmax の経路を使い、両者は出力と勾配が一致することをテストで検査する。
 - プリセット:
 
 | 名前 | d | Le | Ld | 用途 |
