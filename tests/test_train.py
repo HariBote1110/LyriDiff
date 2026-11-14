@@ -40,8 +40,8 @@ TINY = dict(
     log_every=1,
     warmup_steps=2,
 )
-LOG_FIELDS = {"step", "loss", "ce", "acc", "lr", "tokens_per_s", "elapsed_s"}
-VAL_FIELDS = {"step", "val_loss", "val_ce", "val_acc"}
+LOG_FIELDS = {"step", "loss", "ce", "acc", "ce_text", "acc_text", "lr", "tokens_per_s", "elapsed_s"}
+VAL_FIELDS = {"step", "val_loss", "val_ce", "val_acc", "val_ce_text", "val_acc_text"}
 
 
 def _line(rng, max_len=6):
@@ -266,7 +266,7 @@ def test_evaluate_is_deterministic_and_logged(tmp_path):
     first = evaluate(model, ds, CANVAS, seed=0, batch_size=4, n_batches=2, device="cpu")
     second = evaluate(model, ds, CANVAS, seed=0, batch_size=4, n_batches=2, device="cpu")
     assert first == second
-    assert set(first) == {"val_loss", "val_ce", "val_acc"}
+    assert set(first) == {"val_loss", "val_ce", "val_acc", "val_ce_text", "val_acc_text"}
     assert all(math.isfinite(v) for v in first.values())
 
     cfg = make_cfg(tmp_path / "ckpt", bundle, total_steps=2, val_bundle=val, val_every=1, val_batches=2)

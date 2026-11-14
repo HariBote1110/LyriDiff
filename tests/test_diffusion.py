@@ -279,6 +279,64 @@ def test_mdlm_loss_gradient_only_at_masked_positions():
     assert bool((grad[masked] != 0).any())
 
 
+def _ref_text(logits, tgt, masked):
+    """Slow reference for the text-only metrics: masked positions whose target is not PAD_ID."""
+    B, Lc, Vs = logits.shape
+    ce_sum, correct, cnt = 0.0, 0, 0
+    for b in range(B):
+        for p in range(Lc):
+            if not masked[b, p] or int(tgt[b, p]) == PAD_ID:
+                continue
+            row = [float(logits[b, p, v]) for v in range(Vs)]
+            row[MASK_ID] = -1e9
+            m = max(row)
+            lse = m + math.log(sum(math.exp(x - m) for x in row))
+            ce_sum += lse - row[int(tgt[b, p])]
+            cnt += 1
+            if max(range(Vs), key=lambda v: row[v]) == int(tgt[b, p]):
+                correct += 1
+    return {
+        "ce_text": ce_sum / cnt if cnt else 0.0,
+        "acc_text": correct / cnt if cnt else 0.0,
+        "n_masked_text": cnt,
+    }
+
+
+def test_mdlm_loss_text_metrics_match_slow_reference_with_pad_targets():
+    logits, tgt, masked, target_pos, t = _loss_inputs(6)
+    tgt = tgt.clone()
+    tgt[:, :4] = PAD_ID  # PAD targets at some positions, non-PAD targets at others
+    masked = masked.clone()
+    masked[:, :4] = True  # make sure masked PAD targets exist
+    out = mdlm_loss(logits, tgt, masked, target_pos, t)
+    ref = _ref_text(logits, tgt, masked)
+    assert 0 < ref["n_masked_text"] < int(masked.sum())
+    assert out["n_masked_text"] == ref["n_masked_text"]
+    assert float(out["ce_text"]) == pytest.approx(ref["ce_text"], rel=1e-5, abs=1e-6)
+    assert float(out["acc_text"]) == pytest.approx(ref["acc_text"], abs=1e-6)
+
+
+def test_mdlm_loss_text_metrics_zero_when_all_masked_targets_are_pad():
+    logits, tgt, masked, target_pos, t = _loss_inputs(7)
+    tgt = torch.full_like(tgt, PAD_ID)
+    masked = masked.clone()
+    masked[0, 0] = True
+    out = mdlm_loss(logits, tgt, masked, target_pos, t)
+    assert int(masked.sum()) > 0
+    assert out["n_masked_text"] == 0
+    assert float(out["ce_text"]) == 0.0
+    assert float(out["acc_text"]) == 0.0
+    assert torch.isfinite(out["ce_text"]) and torch.isfinite(out["acc_text"])
+
+
+def test_mdlm_loss_text_metrics_zero_when_nothing_masked():
+    logits, tgt, _, target_pos, t = _loss_inputs(8)
+    out = mdlm_loss(logits, tgt, torch.zeros_like(target_pos), target_pos, t)
+    assert out["n_masked_text"] == 0
+    assert float(out["ce_text"]) == 0.0
+    assert float(out["acc_text"]) == 0.0
+
+
 @pytest.mark.parametrize("dtype", [torch.float16, torch.bfloat16])
 def test_mdlm_loss_low_precision_logits_are_finite(dtype):
     logits, tgt, masked, target_pos, t = _loss_inputs(5)
