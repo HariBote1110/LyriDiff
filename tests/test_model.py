@@ -85,11 +85,12 @@ def test_count_unique_params_counts_shared_embedding_once(tiny_cfg, model):
     assert count_unique_params(model) == expected
     assert count_unique_params(model) == sum(p.numel() for p in set(model.parameters()))
 
-    # 共有を数えずに各モジュールの総和を取ると、埋め込み分だけ多くなる。
+    # 共有を数えずに各モジュールの総和を取ると、埋め込みは 3 回数えられる
+    # （tok 直下・encoder の中・denoiser の中）ので、余分に 2 * V * d だけ多くなる。
     naive = sum(p.numel() for p in model.tok.parameters())
     naive += sum(p.numel() for p in model.encoder.parameters())
     naive += sum(p.numel() for p in model.denoiser.parameters())
-    assert naive == expected + tiny_cfg.vocab * tiny_cfg.d
+    assert naive == expected + 2 * tiny_cfg.vocab * tiny_cfg.d
 
 
 @pytest.mark.parametrize(
