@@ -167,6 +167,8 @@ def test_summary_has_no_corpus_text_and_hashes_archives(tmp_path, capsys):
     assert rc == 0
     summary_text = summary_path.read_text(encoding="utf-8")
     for sentence in ALL_SENTENCES:
+        if not sentence:
+            continue
         assert sentence not in summary_text
         assert sentence not in stdout
     summary = json.loads(summary_text)
