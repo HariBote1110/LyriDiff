@@ -1,0 +1,340 @@
+"""Tests for the training loop lyridiff.train and its CLI (model-spec section 7). CPU only, tiny preset."""
+
+import dataclasses
+import json
+import math
+import os
+from pathlib import Path
+
+import numpy as np
+import pytest
+import torch
+import torch.nn as nn
+
+import lyridiff.train as train_mod
+from lyridiff.cli.train import main as cli_main
+from lyridiff.config import MASK_ID, CanvasConfig
+from lyridiff.data import SongWindowDataset, collate
+from lyridiff.model import LyriDiffModel
+from lyridiff.config import preset as make_preset
+from lyridiff.shards import Bundle, write_bundle
+from lyridiff.train import (
+    TrainConfig,
+    ema_update,
+    evaluate,
+    lr_at,
+    param_groups,
+    step_generator,
+    train,
+    training_batch,
+)
+
+CANVAS = CanvasConfig(k_lines=3, slot_len=6)
+TINY = dict(
+    preset="tiny",
+    vocab=64,
+    k_lines=3,
+    slot_len=6,
+    batch_size=4,
+    device="cpu",
+    log_every=1,
+    warmup_steps=2,
+)
+LOG_FIELDS = {"step", "loss", "ce", "acc", "lr", "tokens_per_s", "elapsed_s"}
+VAL_FIELDS = {"step", "val_loss", "val_ce", "val_acc"}
+
+
+def _line(rng, max_len=6):
+    return rng.integers(6, 64, size=int(rng.integers(1, max_len + 1))).tolist()
+
+
+def make_bundle(path: Path, seed: int, n_songs: int = 4, min_lines: int = 4, max_lines: int = 7) -> str:
+    rng = np.random.default_rng(seed)
+    songs = []
+    for _ in range(n_songs):
+        n = int(rng.integers(min_lines, max_lines + 1))
+        src = [_line(rng) for _ in range(n)]
+        tgt = [_line(rng) for _ in range(n)]
+        songs.append((src, tgt))
+    write_bundle(path, songs)
+    return str(path)
+
+
+def make_single_song_bundle(path: Path, seed: int) -> str:
+    """One song of 4 lines: exactly 4 song windows with K = 3, i.e. one batch of 4."""
+    rng = np.random.default_rng(seed)
+    src = [_line(rng) for _ in range(4)]
+    tgt = [_line(rng) for _ in range(4)]
+    write_bundle(path, [(src, tgt)])
+    return str(path)
+
+
+def make_cfg(ckpt_dir: Path, bundle: str, **kw) -> TrainConfig:
+    base = dict(TINY, total_steps=6)
+    base.update(kw)
+    return TrainConfig(ckpt_dir=str(ckpt_dir), train_bundle=bundle, **base)
+
+
+def read_log(ckpt_dir: Path) -> list[dict]:
+    lines = (ckpt_dir / "log.jsonl").read_text(encoding="utf-8").splitlines()
+    return [json.loads(line) for line in lines]
+
+
+def first_batch(bundle: str) -> dict:
+    ds = SongWindowDataset(Bundle(bundle), CANVAS)
+    return collate([ds[i] for i in range(4)])
+
+
+# lr_at ---------------------------------------------------------------------------------------
+
+
+def test_lr_at_warmup_peak_and_cosine_decay(tmp_path):
+    cfg = make_cfg(tmp_path, "unused", lr=1.0, warmup_steps=4, total_steps=20)
+    warm = [lr_at(s, cfg) for s in range(4)]
+    assert warm == pytest.approx([0.25, 0.5, 0.75, 1.0])
+    decay = [lr_at(s, cfg) for s in range(4, 21)]
+    expected = [0.5 * (1 + math.cos(math.pi * (s - 4) / 16)) for s in range(4, 21)]
+    assert decay == pytest.approx(expected)
+    assert decay[0] == pytest.approx(1.0)
+    assert all(a >= b for a, b in zip(decay, decay[1:])), "cosine decay must be monotone"
+    assert abs(lr_at(20, cfg)) < 1e-12
+
+
+# param_groups --------------------------------------------------------------------------------
+
+
+def test_param_groups_partition_and_membership():
+    model = LyriDiffModel(make_preset("tiny", vocab=64, canvas=CANVAS))
+    groups = param_groups(model, 0.01)
+    decay, no_decay = groups[0], groups[1]
+    ids = [id(p) for g in groups for p in g["params"]]
+    assert len(ids) == len(set(ids)), "a parameter appears twice"
+    assert set(ids) == {id(p) for p in model.parameters()}, "a parameter is missing"
+
+    decay_ids = {id(p) for p in decay["params"]}
+    no_decay_ids = {id(p) for p in no_decay["params"]}
+    linear_weights = {id(m.weight) for m in model.modules() if isinstance(m, nn.Linear)}
+    assert decay_ids == linear_weights
+    assert decay["weight_decay"] == 0.01
+    assert no_decay["weight_decay"] == 0.0
+    for m in model.modules():
+        if isinstance(m, nn.Linear):
+            assert id(m.bias) in no_decay_ids
+        if isinstance(m, nn.LayerNorm):
+            assert id(m.weight) in no_decay_ids and id(m.bias) in no_decay_ids
+    assert id(model.tok.weight) in no_decay_ids
+    assert id(model.encoder.pos) in no_decay_ids
+    assert id(model.denoiser.pos) in no_decay_ids
+
+
+# ema_update ----------------------------------------------------------------------------------
+
+
+def test_ema_update_matches_formula():
+    torch.manual_seed(0)
+    model = nn.Linear(2, 2)
+    ema = {k: v.detach().clone() for k, v in model.state_dict().items()}
+    before = {k: v.clone() for k, v in ema.items()}
+    with torch.no_grad():
+        for p in model.parameters():
+            p.add_(1.0)
+    ema_update(ema, model, 0.9)
+    for k, v in model.state_dict().items():
+        expected = 0.9 * before[k] + 0.1 * v
+        assert torch.allclose(ema[k], expected, atol=1e-7)
+
+
+# training_batch ------------------------------------------------------------------------------
+
+
+def test_training_batch_shapes_masking_and_determinism(tmp_path):
+    bundle = make_bundle(tmp_path / "b", seed=1)
+    batch = first_batch(bundle)
+    out = training_batch(batch, CANVAS, step_generator(0, 3))
+    B, L = 4, CANVAS.length
+    assert out["src"].shape == (B, L)
+    assert out["tgt"].shape == (B, L)
+    assert out["noisy"].shape == (B, L)
+    assert out["masked"].shape == (B, L) and out["masked"].dtype == torch.bool
+    assert out["target_pos"].shape == (B, L) and out["target_pos"].dtype == torch.bool
+    assert out["t"].shape == (B,)
+
+    tgt, noisy, masked = out["tgt"], out["noisy"], out["masked"]
+    assert torch.equal(noisy[~masked], tgt[~masked]), "unmasked positions must equal the target"
+    assert bool((noisy[masked] == MASK_ID).all())
+    assert not bool((masked & ~out["target_pos"]).any()), "masked must be a subset of target_pos"
+
+    again = training_batch(batch, CANVAS, step_generator(0, 3))
+    for key in out:
+        assert torch.equal(out[key], again[key]), f"{key} differs for the same (seed, step)"
+
+
+# train ---------------------------------------------------------------------------------------
+
+
+def test_train_writes_checkpoints_log_and_sentinel(tmp_path):
+    bundle = make_bundle(tmp_path / "b", seed=2)
+    cfg = make_cfg(tmp_path / "ckpt", bundle)
+    result = train(cfg)
+    assert result == {"step": 6, "resumed_from": None}
+
+    d = Path(cfg.ckpt_dir)
+    for name in ("DONE", "latest.pt", "step_00000006.pt", "log.jsonl"):
+        assert (d / name).exists(), name
+    assert (d / "DONE").read_text().strip() == "6"
+
+    ckpt = torch.load(d / "latest.pt", map_location="cpu", weights_only=True)
+    assert set(ckpt) == {"model", "ema", "optimiser", "step", "config", "model_config"}
+    assert ckpt["step"] == 6
+    assert ckpt["config"] == dataclasses.asdict(cfg)
+    assert ckpt["model_config"] == {"preset": "tiny", "vocab": 64, "k_lines": 3, "slot_len": 6}
+    assert set(ckpt["ema"]) == set(ckpt["model"])
+
+    logs = read_log(d)
+    assert len(logs) == 6
+    for rec in logs:
+        assert set(rec) == LOG_FIELDS
+        assert all(math.isfinite(rec[k]) for k in LOG_FIELDS)
+
+
+def test_train_done_returns_immediately(tmp_path):
+    bundle = make_bundle(tmp_path / "b", seed=3)
+    cfg = make_cfg(tmp_path / "ckpt", bundle)
+    train(cfg)
+    d = Path(cfg.ckpt_dir)
+    before = (d / "latest.pt").read_bytes()
+    n_log = len(read_log(d))
+    result = train(cfg)
+    assert result["step"] == 6
+    assert (d / "latest.pt").read_bytes() == before
+    assert len(read_log(d)) == n_log
+
+
+def test_resume_is_bitwise_equivalent_to_straight_run(tmp_path):
+    bundle = make_bundle(tmp_path / "b", seed=4)
+    # warmup longer than the run keeps lr_at independent of total_steps, so both schedules agree.
+    kw = dict(warmup_steps=100, lr=3e-3, ckpt_every=3)
+
+    straight = make_cfg(tmp_path / "a", bundle, total_steps=6, **kw)
+    train(straight)
+
+    part = make_cfg(tmp_path / "b_run", bundle, total_steps=3, **kw)
+    train(part)
+    os.remove(Path(part.ckpt_dir) / "DONE")
+    resumed = make_cfg(tmp_path / "b_run", bundle, total_steps=6, **kw)
+    result = train(resumed)
+    assert result == {"step": 6, "resumed_from": 3}
+
+    a = torch.load(Path(straight.ckpt_dir) / "latest.pt", map_location="cpu", weights_only=True)
+    b = torch.load(Path(resumed.ckpt_dir) / "latest.pt", map_location="cpu", weights_only=True)
+    for section in ("model", "ema"):
+        assert set(a[section]) == set(b[section])
+        for key in a[section]:
+            assert torch.equal(a[section][key], b[section][key]), f"{section}/{key} differs"
+
+
+def test_keep_ckpts_retains_newest_only(tmp_path):
+    bundle = make_bundle(tmp_path / "b", seed=5)
+    cfg = make_cfg(tmp_path / "ckpt", bundle, total_steps=5, ckpt_every=1, keep_ckpts=2)
+    train(cfg)
+    names = sorted(p.name for p in Path(cfg.ckpt_dir).glob("step_*.pt"))
+    assert names == ["step_00000004.pt", "step_00000005.pt"]
+
+
+def test_init_from_loads_weights_and_starts_at_zero(tmp_path):
+    bundle = make_bundle(tmp_path / "b", seed=6)
+    src_cfg = make_cfg(tmp_path / "src", bundle, total_steps=4)
+    train(src_cfg)
+    src = torch.load(Path(src_cfg.ckpt_dir) / "latest.pt", map_location="cpu", weights_only=True)
+
+    # lr 0 leaves the weights untouched, so the final model must equal the initial one.
+    cfg = make_cfg(tmp_path / "dst", bundle, total_steps=2, lr=0.0, init_from=str(Path(src_cfg.ckpt_dir) / "latest.pt"))
+    result = train(cfg)
+    assert result == {"step": 2, "resumed_from": None}
+    out = torch.load(Path(cfg.ckpt_dir) / "latest.pt", map_location="cpu", weights_only=True)
+    for key in src["model"]:
+        assert torch.equal(src["model"][key], out["model"][key]), key
+    assert [rec["step"] for rec in read_log(Path(cfg.ckpt_dir))] == [1, 2]
+
+
+def test_evaluate_is_deterministic_and_logged(tmp_path):
+    bundle = make_bundle(tmp_path / "b", seed=7)
+    val = make_bundle(tmp_path / "v", seed=8)
+    torch.manual_seed(0)
+    model = LyriDiffModel(make_preset("tiny", vocab=64, canvas=CANVAS))
+    ds = SongWindowDataset(Bundle(val), CANVAS)
+    first = evaluate(model, ds, CANVAS, seed=0, batch_size=4, n_batches=2, device="cpu")
+    second = evaluate(model, ds, CANVAS, seed=0, batch_size=4, n_batches=2, device="cpu")
+    assert first == second
+    assert set(first) == {"val_loss", "val_ce", "val_acc"}
+    assert all(math.isfinite(v) for v in first.values())
+
+    cfg = make_cfg(tmp_path / "ckpt", bundle, total_steps=2, val_bundle=val, val_every=1, val_batches=2)
+    train(cfg)
+    val_lines = [rec for rec in read_log(Path(cfg.ckpt_dir)) if "val_loss" in rec]
+    assert val_lines, "no validation line logged"
+    for rec in val_lines:
+        assert set(rec) == VAL_FIELDS
+        assert all(math.isfinite(rec[k]) for k in VAL_FIELDS)
+
+
+def test_pairs_and_mixed_modes_run(tmp_path):
+    bundle = make_bundle(tmp_path / "b", seed=9)
+    general = make_bundle(tmp_path / "g", seed=10)
+
+    pairs = make_cfg(tmp_path / "pairs", bundle, train_mode="pairs", total_steps=2)
+    assert train(pairs) == {"step": 2, "resumed_from": None}
+
+    mixed = make_cfg(
+        tmp_path / "mixed", bundle, train_mode="songs", general_bundle=general, mix_general=0.5, total_steps=2
+    )
+    assert train(mixed) == {"step": 2, "resumed_from": None}
+
+
+def test_non_finite_loss_writes_fail_and_reraises(tmp_path, monkeypatch):
+    bundle = make_bundle(tmp_path / "b", seed=11)
+    original = train_mod.mdlm_loss
+
+    def nan_loss(*args, **kwargs):
+        out = original(*args, **kwargs)
+        out["loss"] = out["loss"] * float("nan")
+        return out
+
+    monkeypatch.setattr(train_mod, "mdlm_loss", nan_loss)
+    cfg = make_cfg(tmp_path / "ckpt", bundle)
+    with pytest.raises(FloatingPointError):
+        train(cfg)
+    d = Path(cfg.ckpt_dir)
+    assert (d / "FAIL").read_text() == "FloatingPointError"
+    assert not (d / "DONE").exists()
+
+
+def test_loss_decreases_on_memorisable_problem(tmp_path):
+    bundle = make_single_song_bundle(tmp_path / "b", seed=12)
+    cfg = make_cfg(
+        tmp_path / "ckpt", bundle, total_steps=60, lr=3e-3, warmup_steps=5, log_every=1
+    )
+    train(cfg)
+    losses = [rec["loss"] for rec in read_log(Path(cfg.ckpt_dir))]
+    assert len(losses) == 60
+    assert np.mean(losses[-10:]) < np.mean(losses[:10])
+
+
+def test_cli_main_returns_zero(tmp_path, capsys):
+    bundle = make_bundle(tmp_path / "b", seed=13)
+    argv = [
+        "--ckpt-dir", str(tmp_path / "ckpt"),
+        "--train-bundle", bundle,
+        "--total-steps", "2",
+        "--preset", "tiny",
+        "--vocab", "64",
+        "--k-lines", "3",
+        "--slot-len", "6",
+        "--batch-size", "4",
+        "--warmup-steps", "2",
+        "--log-every", "1",
+        "--device", "cpu",
+    ]
+    assert cli_main(argv) == 0
+    out = capsys.readouterr().out.strip().splitlines()[-1]
+    assert json.loads(out) == {"step": 2, "resumed_from": None}
