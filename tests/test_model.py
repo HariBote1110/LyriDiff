@@ -329,9 +329,11 @@ def test_gradients_match_across_modes(tiny_cfg, model):
         model(src, tgt).square().mean().backward()
         grads[fused] = {n: p.grad.detach().clone() for n, p in model.named_parameters()}
     assert grads[False].keys() == grads[True].keys()
+    # 注意: k.bias の勾配は解析的に 0（softmax は各 query で定数シフトに不変）なので、
+    # 個別テンソルの相対誤差では見ず、モデル全体の勾配の最大値を基準にする。
+    scale = max(g.abs().max() for g in grads[False].values()).clamp_min(1e-12)
     for name, g_hand in grads[False].items():
         g_fused = grads[True][name]
-        scale = g_hand.abs().max().clamp_min(1e-12)
         assert (g_fused - g_hand).abs().max() <= 1e-4 * scale, name
 
 
