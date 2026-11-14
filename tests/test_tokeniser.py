@@ -142,6 +142,19 @@ def test_training_with_sentence_sampling(corpus, tmp_path):
     assert Tokeniser(prefix + ".model").vocab_size > 6
 
 
+def test_training_raises_when_special_ids_drift(corpus, tmp_path, monkeypatch):
+    # Simulate a trainer that omits the user-defined symbols; the post-training check must fire.
+    real_train = spm.SentencePieceTrainer.train
+
+    def train_without_user_symbols(**kwargs):
+        kwargs.pop("user_defined_symbols")
+        real_train(**kwargs)
+
+    monkeypatch.setattr(spm.SentencePieceTrainer, "train", staticmethod(train_without_user_symbols))
+    with pytest.raises(RuntimeError):
+        train_tokeniser([str(corpus[0])], str(tmp_path / "drift"), vocab_size=SMALL_VOCAB)
+
+
 @pytest.mark.parametrize("bad_size", [1, 50, 100])
 def test_sentence_sampling_rejects_sizes_sentencepiece_refuses(corpus, tmp_path, bad_size):
     # SentencePiece 0.2.3 refuses 1..100 with an internal error; fail early with a clear message.
