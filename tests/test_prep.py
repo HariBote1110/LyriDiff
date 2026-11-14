@@ -63,7 +63,7 @@ def test_too_long_side_is_dropped_and_max_chars_is_respected():
     assert prep.general_drop_reason("a" * 201, "猫") == "too_long"
     assert prep.general_drop_reason(GOOD_EN, "猫" * 201) == "too_long"
     assert prep.general_drop_reason("The cat.", "猫", max_chars=3) == "too_long"
-    assert prep.general_drop_reason("a" * 200, "猫") is None
+    assert prep.general_drop_reason("a" * 200, "猫" * 100) is None
 
 
 @pytest.mark.parametrize("char", ["ぁ", "ァ", "ｱ", "猫", "々", "㐀"])
