@@ -138,8 +138,16 @@ def test_sha256_matches_file_bytes(tokeniser, model_prefix):
 
 def test_training_with_sentence_sampling(corpus, tmp_path):
     prefix = str(tmp_path / "sampled")
-    train_tokeniser([str(corpus[0])], prefix, vocab_size=SMALL_VOCAB, input_sentence_size=100)
+    train_tokeniser([str(corpus[0])], prefix, vocab_size=SMALL_VOCAB, input_sentence_size=150)
     assert Tokeniser(prefix + ".model").vocab_size > 6
+
+
+@pytest.mark.parametrize("bad_size", [1, 50, 100])
+def test_sentence_sampling_rejects_sizes_sentencepiece_refuses(corpus, tmp_path, bad_size):
+    # SentencePiece 0.2.3 refuses 1..100 with an internal error; fail early with a clear message.
+    with pytest.raises(ValueError):
+        train_tokeniser([str(corpus[0])], str(tmp_path / "bad"), vocab_size=SMALL_VOCAB,
+                        input_sentence_size=bad_size)
 
 
 def test_rejects_model_without_user_defined_symbols(corpus, tmp_path):
