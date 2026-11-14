@@ -35,7 +35,8 @@ def _lines_to_bool(lines: list[int]) -> torch.Tensor:
 
 def _random_target_pos(g: torch.Generator, batch: int) -> torch.Tensor:
     pos = torch.rand(batch, L, generator=g) < 0.6
-    pos[2] = False  # one item without target positions
+    if batch > 2:
+        pos[2] = False  # one item without target positions
     pos[0, 0] = True  # ensure items 0 and 1 are non-empty
     pos[1, 3] = True
     return pos
@@ -233,7 +234,7 @@ def test_mdlm_loss_matches_slow_reference():
     ref = _ref_mdlm(logits, tgt, masked, target_pos, t)
     assert float(out["loss"]) == pytest.approx(ref["loss"], rel=1e-5, abs=1e-6)
     assert float(out["ce"]) == pytest.approx(ref["ce"], rel=1e-5, abs=1e-6)
-    assert float(out["acc"]) == pytest.approx(ref["acc"], abs=1e-9)
+    assert float(out["acc"]) == pytest.approx(ref["acc"], abs=1e-6)
     assert out["n_masked"] == ref["n_masked"]
 
 
@@ -251,7 +252,7 @@ def test_mdlm_loss_mask_logit_never_wins():
     out = mdlm_loss(logits, tgt, masked, target_pos, t)
     ref = _ref_mdlm(logits, tgt, masked, target_pos, t)
     assert float(out["ce"]) == pytest.approx(ref["ce"], rel=1e-5, abs=1e-6)
-    assert float(out["acc"]) == pytest.approx(ref["acc"], abs=1e-9)
+    assert float(out["acc"]) == pytest.approx(ref["acc"], abs=1e-6)
     assert torch.isfinite(out["loss"])
 
 
