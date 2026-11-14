@@ -251,11 +251,11 @@ def test_windowing_context_and_order_with_stub(n_real, ctx):
 
 def test_song_longer_than_two_windows_keeps_order_with_context(monkeypatch):
     ctx = 2
-    n_real = 2 * K + 3  # 11 lines: 4 windows with ctx = 2
+    n_real = 2 * K + 3  # 11 lines: windows of 4, 2, 2, 2, 1 new lines with ctx = 2
     lines = [f"love {i}" if i % 2 else f"night {i}" for i in range(n_real)]
     model = StubModel()
     result = translate_song(model, FakeTokeniser(), lines, steps=2, ctx=ctx)
-    assert len(model.encoder.calls) == _window_count(n_real, ctx) == 4
+    assert len(model.encoder.calls) == _window_count(n_real, ctx) == 5
     assert result["lines"] == [_expected_output(x) for x in lines]
 
 
