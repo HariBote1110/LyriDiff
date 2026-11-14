@@ -1,0 +1,135 @@
+{
+  "lingua_version": "2.2.0",
+  "target": 50000,
+  "eligible_songs": 2735030,
+  "held_out": {
+    "files": 228,
+    "sha1_values": 217,
+    "title_keys": 265,
+    "songs_skipped_sha1": 1,
+    "songs_skipped_title": 11,
+    "songs_skipped_any": 12
+  },
+  "walked": 63010,
+  "skipped": {
+    "heldout": 12,
+    "artist_cap": 12124,
+    "too_few_lines": 4,
+    "long_line": 700,
+    "non_english": 170
+  },
+  "accepted": 50000,
+  "non_english_codes": {
+    "tl": 22,
+    "es": 17,
+    "de": 14,
+    "fr": 13,
+    "yo": 9,
+    "id": 8,
+    "it": 7,
+    "ms": 6,
+    "zu": 6,
+    "da": 5,
+    "pt": 5,
+    "nn": 5,
+    "sv": 5,
+    "la": 5,
+    "st": 4,
+    "fi": 4,
+    "xh": 3,
+    "sw": 3,
+    "mi": 3,
+    "eu": 2,
+    "et": 2,
+    "nl": 2,
+    "sn": 2,
+    "cy": 2,
+    "nb": 2,
+    "lg": 2,
+    "sq": 2,
+    "hu": 1,
+    "lt": 1,
+    "hr": 1,
+    "pl": 1,
+    "lv": 1,
+    "so": 1,
+    "tn": 1,
+    "af": 1,
+    "cs": 1,
+    "is": 1
+  },
+  "n_lines_mismatch": 0,
+  "pilot_prefix_check": "passed",
+  "pilot_songs": 2000,
+  "split_counts": {
+    "train": {
+      "songs": 49042,
+      "lines": 1982498
+    },
+    "val": {
+      "songs": 464,
+      "lines": 17939
+    },
+    "test": {
+      "songs": 494,
+      "lines": 20812
+    }
+  },
+  "accepted_summary": {
+    "songs": 50000,
+    "prep_totals": {
+      "dropped_square": 1401,
+      "dropped_repeat": 191,
+      "kept_round": 28817,
+      "stripped_suffix": 244
+    },
+    "prep_songs_affected": {
+      "dropped_square": 462,
+      "dropped_repeat": 113,
+      "kept_round": 7426,
+      "stripped_suffix": 129
+    },
+    "prep_share_songs_affected": {
+      "dropped_square": 0.00924,
+      "dropped_repeat": 0.00226,
+      "kept_round": 0.14852,
+      "stripped_suffix": 0.00258
+    },
+    "lines_per_song": {
+      "min": 8,
+      "p10": 18,
+      "median": 37.0,
+      "p90": 67,
+      "max": 120
+    },
+    "total_lines": 2021249,
+    "chars_per_line": {
+      "median": 30,
+      "p99": 68,
+      "max": 100
+    },
+    "distinct_artists": 40055,
+    "share_has_synced": 0.5843,
+    "explicit_songs": 11467,
+    "explicit_share_songs": 0.22934,
+    "explicit_lines": 66399,
+    "explicit_share_lines": 0.03285048007444902,
+    "max_songs_per_artist": 2
+  },
+  "outputs": {
+    "songs": 50000,
+    "todo": 48000,
+    "shards": 4,
+    "shard_sizes": [
+      12000,
+      12000,
+      12000,
+      12000
+    ]
+  },
+  "wall_s": {
+    "selection": 234.4,
+    "total": 236.3
+  },
+  "peak_rss_mb": 596.7
+}
