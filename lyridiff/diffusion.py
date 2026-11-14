@@ -9,7 +9,7 @@ from collections.abc import Callable
 import torch
 import torch.nn.functional as F
 
-from lyridiff.config import MASK_ID, CanvasConfig
+from lyridiff.config import MASK_ID, PAD_ID, CanvasConfig
 
 # Large negative logit for MASK_ID. Losses and sampling upcast to float32 first, where this fits.
 _MASK_LOGIT = -1e9
@@ -87,6 +87,9 @@ def mdlm_loss(
     Cross-entropy over masked positions, weighted by 1 / t[b], summed and divided by the number of
     target positions in the whole batch (at least 1). Also returns unweighted CE and accuracy over
     masked positions, both detached (0 if nothing is masked), and the masked count.
+
+    The text-only variants (ce_text, acc_text, n_masked_text) repeat the same unweighted metrics
+    but keep only masked positions whose target is not PAD_ID, so padding does not dominate them.
     """
     B, Lc, Vs = logits.shape
     lg = _suppress_mask(logits)
@@ -96,13 +99,22 @@ def mdlm_loss(
     denom = max(1, int(target_pos.sum()))
     loss = (ce * weight).sum() / denom
 
+    zero = torch.zeros((), device=logits.device)
     n_masked = int(masked.sum())
+    text = masked & (tgt != PAD_ID)
+    n_text = int(text.sum())
     if n_masked == 0:
-        zero = torch.zeros((), device=logits.device)
-        return {"loss": loss, "ce": zero, "acc": zero, "n_masked": 0}
+        return {"loss": loss, "ce": zero, "acc": zero, "n_masked": 0,
+                "ce_text": zero, "acc_text": zero, "n_masked_text": 0}
     ce_mean = ce.detach()[masked].mean()
     correct = (lg.detach().argmax(dim=-1) == tgt)[masked].float().mean()
-    return {"loss": loss, "ce": ce_mean, "acc": correct, "n_masked": n_masked}
+    if n_text == 0:
+        ce_text, acc_text = zero, zero
+    else:
+        ce_text = ce.detach()[text].mean()
+        acc_text = (lg.detach().argmax(dim=-1) == tgt)[text].float().mean()
+    return {"loss": loss, "ce": ce_mean, "acc": correct, "n_masked": n_masked,
+            "ce_text": ce_text, "acc_text": acc_text, "n_masked_text": n_text}
 
 
 def remaining_masks(m_total: int, step: int, steps: int) -> int:

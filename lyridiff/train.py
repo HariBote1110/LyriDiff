@@ -192,7 +192,7 @@ def evaluate(model, dataset, canvas: CanvasConfig, *, seed: int, batch_size: int
     loader = DataLoader(dataset, batch_size=batch_size, shuffle=False, collate_fn=collate)
     was_training = model.training
     model.eval()
-    sums = {"loss": 0.0, "ce": 0.0, "acc": 0.0}
+    sums = {"loss": 0.0, "ce": 0.0, "acc": 0.0, "ce_text": 0.0, "acc_text": 0.0}
     count = 0
     try:
         for bi, batch in enumerate(itertools.islice(loader, n_batches)):
@@ -213,6 +213,8 @@ def evaluate(model, dataset, canvas: CanvasConfig, *, seed: int, batch_size: int
                 sums["loss"] += float(out["loss"])
                 sums["ce"] += float(out["ce"])
                 sums["acc"] += float(out["acc"])
+                sums["ce_text"] += float(out["ce_text"])
+                sums["acc_text"] += float(out["acc_text"])
                 count += 1
     finally:
         model.train(was_training)
@@ -222,6 +224,8 @@ def evaluate(model, dataset, canvas: CanvasConfig, *, seed: int, batch_size: int
         "val_loss": sums["loss"] / count,
         "val_ce": sums["ce"] / count,
         "val_acc": sums["acc"] / count,
+        "val_ce_text": sums["ce_text"] / count,
+        "val_acc_text": sums["acc_text"] / count,
     }
 
 
@@ -294,7 +298,7 @@ def _run(cfg: TrainConfig, ckpt_dir: Path) -> dict:
     eval_model = build_model(cfg).to(device) if val_ds is not None else None
 
     model.train()
-    sums = {"loss": 0.0, "ce": 0.0, "acc": 0.0}
+    sums = {"loss": 0.0, "ce": 0.0, "acc": 0.0, "ce_text": 0.0, "acc_text": 0.0}
     n_window = 0
     t_run = time.perf_counter()
     t_window = t_run
@@ -323,6 +327,8 @@ def _run(cfg: TrainConfig, ckpt_dir: Path) -> dict:
         sums["loss"] += float(loss.detach())
         sums["ce"] += float(out["ce"])
         sums["acc"] += float(out["acc"])
+        sums["ce_text"] += float(out["ce_text"])
+        sums["acc_text"] += float(out["acc_text"])
         n_window += 1
 
         if done % cfg.log_every == 0 or done == cfg.total_steps:
@@ -333,11 +339,13 @@ def _run(cfg: TrainConfig, ckpt_dir: Path) -> dict:
                 "loss": sums["loss"] / n_window,
                 "ce": sums["ce"] / n_window,
                 "acc": sums["acc"] / n_window,
+                "ce_text": sums["ce_text"] / n_window,
+                "acc_text": sums["acc_text"] / n_window,
                 "lr": lr,
                 "tokens_per_s": n_window * cfg.batch_size * canvas.length / elapsed,
                 "elapsed_s": now - t_run,
             })
-            sums = {"loss": 0.0, "ce": 0.0, "acc": 0.0}
+            sums = {"loss": 0.0, "ce": 0.0, "acc": 0.0, "ce_text": 0.0, "acc_text": 0.0}
             n_window = 0
             t_window = now
 
