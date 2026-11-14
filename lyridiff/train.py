@@ -1,0 +1,373 @@
+"""Training loop: AdamW, EMA, checkpoints, sentinel files and validation (model-spec section 7).
+
+Data order and masking are pure functions of (seed, step), so a resumed run reproduces a straight run.
+"""
+
+import dataclasses
+import itertools
+import json
+import math
+import os
+import shutil
+import time
+from contextlib import nullcontext
+from dataclasses import dataclass
+from pathlib import Path
+
+import torch
+import torch.nn as nn
+from torch.utils.data import DataLoader
+
+from lyridiff.config import CanvasConfig, preset
+from lyridiff.data import MixedDataset, PairPackDataset, SongWindowDataset, collate
+from lyridiff.diffusion import corrupt, line_positions, mdlm_loss, sample_context, sample_t
+from lyridiff.model import LyriDiffModel
+from lyridiff.shards import Bundle
+
+VAL_T_GRID = (0.1, 0.3, 0.5, 0.7, 0.9)
+
+
+@dataclass
+class TrainConfig:
+    ckpt_dir: str
+    train_bundle: str
+    total_steps: int
+    preset: str = "s195"
+    vocab: int = 32000
+    k_lines: int = 8
+    slot_len: int = 32
+    train_mode: str = "songs"
+    general_bundle: str | None = None
+    mix_general: float = 0.0
+    val_bundle: str | None = None
+    val_mode: str = "songs"
+    init_from: str | None = None
+    batch_size: int = 64
+    lr: float = 3e-4
+    warmup_steps: int = 4000
+    weight_decay: float = 0.01
+    grad_clip: float = 1.0
+    ema_decay: float = 0.9999
+    log_every: int = 50
+    val_every: int = 2000
+    val_batches: int = 50
+    ckpt_every: int = 2000
+    keep_ckpts: int = 3
+    seed: int = 0
+    num_workers: int = 0
+    device: str = "auto"
+
+
+def lr_at(step: int, cfg: TrainConfig) -> float:
+    """Learning rate for the update numbered `step` (0-based count of completed updates)."""
+    if step < cfg.warmup_steps:
+        return cfg.lr * (step + 1) / cfg.warmup_steps
+    progress = (step - cfg.warmup_steps) / max(1, cfg.total_steps - cfg.warmup_steps)
+    return cfg.lr * 0.5 * (1 + math.cos(math.pi * progress))
+
+
+def param_groups(model: nn.Module, weight_decay: float) -> list[dict]:
+    """Decay group: nn.Linear weights. No-decay group: everything else. Each parameter appears once."""
+    linear_weights = {id(m.weight) for m in model.modules() if isinstance(m, nn.Linear)}
+    decay, no_decay = [], []
+    for p in model.parameters():  # de-duplicated, so the tied embedding appears once
+        (decay if id(p) in linear_weights else no_decay).append(p)
+    return [
+        {"params": decay, "weight_decay": weight_decay},
+        {"params": no_decay, "weight_decay": 0.0},
+    ]
+
+
+@torch.no_grad()
+def ema_update(ema: dict, model: nn.Module, decay: float) -> None:
+    """ema[k] = decay * ema[k] + (1 - decay) * param, for every floating tensor of the state dict."""
+    for k, v in model.state_dict().items():
+        if v.is_floating_point():
+            ema[k].mul_(decay).add_(v.detach(), alpha=1 - decay)
+
+
+def step_generator(seed: int, step: int) -> torch.Generator:
+    g = torch.Generator(device="cpu")
+    g.manual_seed(seed * 1_000_003 + step)
+    return g
+
+
+def training_batch(batch: dict, canvas: CanvasConfig, generator: torch.Generator) -> dict:
+    """Draw context lines, positions and noise levels, then corrupt the target (model-spec 5.1)."""
+    n_lines = batch["n_lines"]
+    n_ctx = sample_context(n_lines, generator)
+    _, target_pos = line_positions(n_lines, n_ctx, canvas)
+    t = sample_t(int(n_lines.shape[0]), generator)
+    noisy, masked = corrupt(batch["tgt"], target_pos, t, generator)
+    return {
+        "src": batch["src"],
+        "tgt": batch["tgt"],
+        "noisy": noisy,
+        "masked": masked,
+        "target_pos": target_pos,
+        "t": t,
+    }
+
+
+def resolve_device(name: str) -> torch.device:
+    if name != "auto":
+        return torch.device(name)
+    if torch.cuda.is_available():
+        return torch.device("cuda")
+    if torch.backends.mps.is_available():
+        return torch.device("mps")
+    return torch.device("cpu")
+
+
+def build_model(cfg: TrainConfig) -> LyriDiffModel:
+    canvas = CanvasConfig(k_lines=cfg.k_lines, slot_len=cfg.slot_len)
+    return LyriDiffModel(preset(cfg.preset, vocab=cfg.vocab, canvas=canvas))
+
+
+def _build_dataset(mode: str, bundle_path: str, canvas: CanvasConfig, seed: int):
+    if mode == "songs":
+        return SongWindowDataset(Bundle(bundle_path), canvas)
+    if mode == "pairs":
+        return PairPackDataset(Bundle(bundle_path), canvas, seed=seed)
+    raise ValueError(f"unknown dataset mode {mode!r}")
+
+
+def _build_train_dataset(cfg: TrainConfig, canvas: CanvasConfig):
+    if cfg.train_mode not in ("songs", "pairs"):
+        raise ValueError(f"unknown train_mode {cfg.train_mode!r}")
+    primary = _build_dataset(cfg.train_mode, cfg.train_bundle, canvas, cfg.seed)
+    if cfg.general_bundle is None:
+        return primary
+    if cfg.train_mode != "songs":
+        raise ValueError("general_bundle is only used with train_mode 'songs'")
+    secondary = _build_dataset("pairs", cfg.general_bundle, canvas, cfg.seed)
+    return MixedDataset(primary, secondary, ratio=cfg.mix_general, seed=cfg.seed)
+
+
+class _EpochBatchSampler:
+    """Batches [first, last) of one epoch: consecutive slices of a seeded permutation of the indices."""
+
+    def __init__(self, n: int, batch_size: int, seed: int, epoch: int, first: int, last: int):
+        g = torch.Generator().manual_seed(seed * 7919 + epoch)
+        self._perm = torch.randperm(n, generator=g).tolist()
+        self._batch_size = batch_size
+        self._first = first
+        self._last = last
+
+    def __iter__(self):
+        B = self._batch_size
+        for b in range(self._first, self._last):
+            yield self._perm[b * B : (b + 1) * B]
+
+    def __len__(self) -> int:
+        return self._last - self._first
+
+
+def _update_batches(dataset, cfg: TrainConfig, start: int, total: int):
+    """Yield (step, collated batch) for updates start .. total - 1."""
+    spe = len(dataset) // cfg.batch_size
+    if spe == 0:
+        raise ValueError(f"dataset has {len(dataset)} items, fewer than batch_size={cfg.batch_size}")
+    step = start
+    while step < total:
+        epoch, first = divmod(step, spe)
+        last = min(spe, first + (total - step))
+        if hasattr(dataset, "set_epoch"):
+            dataset.set_epoch(epoch)
+        sampler = _EpochBatchSampler(len(dataset), cfg.batch_size, cfg.seed, epoch, first, last)
+        loader = DataLoader(dataset, batch_sampler=sampler, num_workers=cfg.num_workers, collate_fn=collate)
+        for batch in loader:
+            yield step, batch
+            step += 1
+
+
+@torch.no_grad()
+def evaluate(model, dataset, canvas: CanvasConfig, *, seed: int, batch_size: int, n_batches: int, device) -> dict:
+    """Mean validation loss, CE and accuracy over the first n_batches batches and the t grid.
+
+    Masking is seeded per (batch index, t), so the same weights always give the same numbers.
+    """
+    if hasattr(dataset, "set_epoch"):
+        dataset.set_epoch(0)
+    loader = DataLoader(dataset, batch_size=batch_size, shuffle=False, collate_fn=collate)
+    was_training = model.training
+    model.eval()
+    sums = {"loss": 0.0, "ce": 0.0, "acc": 0.0}
+    count = 0
+    try:
+        for bi, batch in enumerate(itertools.islice(loader, n_batches)):
+            n_ctx = torch.zeros_like(batch["n_lines"])
+            _, target_pos = line_positions(batch["n_lines"], n_ctx, canvas)
+            for t_val in VAL_T_GRID:
+                gen = torch.Generator().manual_seed(seed + 1000 * bi + int(t_val * 10))
+                t = torch.full((batch["tgt"].shape[0],), t_val, dtype=torch.float32)
+                noisy, masked = corrupt(batch["tgt"], target_pos, t, gen)
+                logits = model(batch["src"].to(device), noisy.to(device))
+                out = mdlm_loss(
+                    logits,
+                    batch["tgt"].to(device),
+                    masked.to(device),
+                    target_pos.to(device),
+                    t.to(device),
+                )
+                sums["loss"] += float(out["loss"])
+                sums["ce"] += float(out["ce"])
+                sums["acc"] += float(out["acc"])
+                count += 1
+    finally:
+        model.train(was_training)
+    if count == 0:
+        raise ValueError("validation dataset yields no batches")
+    return {
+        "val_loss": sums["loss"] / count,
+        "val_ce": sums["ce"] / count,
+        "val_acc": sums["acc"] / count,
+    }
+
+
+def _autocast(device: torch.device):
+    if device.type == "cuda":
+        return torch.autocast("cuda", dtype=torch.bfloat16)
+    return nullcontext()
+
+
+def _save_checkpoint(ckpt_dir: Path, model, ema, optimiser, step: int, cfg: TrainConfig) -> None:
+    payload = {
+        "model": model.state_dict(),
+        "ema": ema,
+        "optimiser": optimiser.state_dict(),
+        "step": step,
+        "config": dataclasses.asdict(cfg),
+        "model_config": {
+            "preset": cfg.preset,
+            "vocab": cfg.vocab,
+            "k_lines": cfg.k_lines,
+            "slot_len": cfg.slot_len,
+        },
+    }
+    step_path = ckpt_dir / f"step_{step:08d}.pt"
+    tmp = ckpt_dir / f".{step_path.name}.tmp"
+    torch.save(payload, tmp)
+    os.replace(tmp, step_path)
+
+    latest_tmp = ckpt_dir / ".latest.pt.tmp"
+    shutil.copyfile(step_path, latest_tmp)
+    os.replace(latest_tmp, ckpt_dir / "latest.pt")
+
+    kept = sorted(ckpt_dir.glob("step_*.pt"))
+    for old in kept[: -cfg.keep_ckpts]:
+        old.unlink()
+
+
+def _append_log(ckpt_dir: Path, record: dict) -> None:
+    with open(ckpt_dir / "log.jsonl", "a", encoding="utf-8") as f:
+        f.write(json.dumps(record) + "\n")
+
+
+def _run(cfg: TrainConfig, ckpt_dir: Path) -> dict:
+    device = resolve_device(cfg.device)
+    canvas = CanvasConfig(k_lines=cfg.k_lines, slot_len=cfg.slot_len)
+
+    torch.manual_seed(cfg.seed)
+    model = build_model(cfg).to(device)
+    optimiser = torch.optim.AdamW(
+        param_groups(model, cfg.weight_decay), lr=cfg.lr, betas=(0.9, 0.98), eps=1e-8
+    )
+    ema = {k: v.detach().clone() for k, v in model.state_dict().items()}
+
+    start, resumed_from = 0, None
+    latest = ckpt_dir / "latest.pt"
+    if latest.exists():
+        ck = torch.load(latest, map_location=device, weights_only=True)
+        model.load_state_dict(ck["model"])
+        ema = ck["ema"]
+        optimiser.load_state_dict(ck["optimiser"])
+        start = int(ck["step"])
+        resumed_from = start
+    elif cfg.init_from:
+        ck = torch.load(cfg.init_from, map_location=device, weights_only=True)
+        model.load_state_dict(ck["model"])
+        ema = ck["ema"]
+
+    dataset = _build_train_dataset(cfg, canvas)
+    val_ds = _build_dataset(cfg.val_mode, cfg.val_bundle, canvas, cfg.seed) if cfg.val_bundle else None
+    eval_model = build_model(cfg).to(device) if val_ds is not None else None
+
+    model.train()
+    sums = {"loss": 0.0, "ce": 0.0, "acc": 0.0}
+    n_window = 0
+    t_run = time.perf_counter()
+    t_window = t_run
+
+    for step, batch in _update_batches(dataset, cfg, start, cfg.total_steps):
+        lr = lr_at(step, cfg)
+        for group in optimiser.param_groups:
+            group["lr"] = lr
+
+        mb = training_batch(batch, canvas, step_generator(cfg.seed, step))
+        mb = {k: v.to(device) for k, v in mb.items()}
+        with _autocast(device):
+            logits = model(mb["src"], mb["noisy"])
+        out = mdlm_loss(logits, mb["tgt"], mb["masked"], mb["target_pos"], mb["t"])
+        loss = out["loss"]
+        if not math.isfinite(float(loss.detach())):
+            raise FloatingPointError("non-finite loss")
+
+        optimiser.zero_grad(set_to_none=True)
+        loss.backward()
+        torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.grad_clip)
+        optimiser.step()
+        ema_update(ema, model, cfg.ema_decay)
+
+        done = step + 1
+        sums["loss"] += float(loss.detach())
+        sums["ce"] += float(out["ce"])
+        sums["acc"] += float(out["acc"])
+        n_window += 1
+
+        if done % cfg.log_every == 0 or done == cfg.total_steps:
+            now = time.perf_counter()
+            elapsed = max(now - t_window, 1e-9)
+            _append_log(ckpt_dir, {
+                "step": done,
+                "loss": sums["loss"] / n_window,
+                "ce": sums["ce"] / n_window,
+                "acc": sums["acc"] / n_window,
+                "lr": lr,
+                "tokens_per_s": n_window * cfg.batch_size * canvas.length / elapsed,
+                "elapsed_s": now - t_run,
+            })
+            sums = {"loss": 0.0, "ce": 0.0, "acc": 0.0}
+            n_window = 0
+            t_window = now
+
+        if val_ds is not None and (done % cfg.val_every == 0 or done == cfg.total_steps):
+            eval_model.load_state_dict(ema)
+            stats = evaluate(
+                eval_model, val_ds, canvas,
+                seed=cfg.seed, batch_size=cfg.batch_size, n_batches=cfg.val_batches, device=device,
+            )
+            _append_log(ckpt_dir, {"step": done, **stats})
+
+        if done % cfg.ckpt_every == 0 or done == cfg.total_steps:
+            _save_checkpoint(ckpt_dir, model, ema, optimiser, done, cfg)
+
+    if start >= cfg.total_steps:
+        _save_checkpoint(ckpt_dir, model, ema, optimiser, start, cfg)
+    (ckpt_dir / "DONE").write_text(str(cfg.total_steps), encoding="utf-8")
+    return {"step": cfg.total_steps, "resumed_from": resumed_from}
+
+
+def train(cfg: TrainConfig) -> dict:
+    """Run (or resume) training. Returns {"step": final_step, "resumed_from": int | None}."""
+    ckpt_dir = Path(cfg.ckpt_dir)
+    ckpt_dir.mkdir(parents=True, exist_ok=True)
+    (ckpt_dir / "FAIL").unlink(missing_ok=True)
+    done = ckpt_dir / "DONE"
+    if done.exists():
+        return {"step": int(done.read_text(encoding="utf-8").strip()), "resumed_from": None}
+    try:
+        return _run(cfg, ckpt_dir)
+    except Exception as exc:
+        (ckpt_dir / "FAIL").write_text(type(exc).__name__, encoding="utf-8")
+        raise
