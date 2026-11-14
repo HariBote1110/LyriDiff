@@ -100,12 +100,19 @@ class Denoiser(nn.Module):
         self.blocks = nn.ModuleList(DecoderBlock(cfg.d) for _ in range(cfg.dec_layers))
         self.ln_f = nn.LayerNorm(cfg.d, eps=LN_EPS)
 
-    def forward(self, tgt_ids: torch.Tensor, memory: torch.Tensor) -> torch.Tensor:
+    def hidden(self, tgt_ids: torch.Tensor, memory: torch.Tensor) -> torch.Tensor:
+        """Decoder states after the final LayerNorm: (B, L, d)."""
         x = self.tok(tgt_ids) + self.pos  # (B, L, d)
         for blk in self.blocks:
             x = blk(x, memory)
-        x = self.ln_f(x)
-        return F.linear(x, self.tok.weight)  # 出力層は埋め込みと共有 -> (B, L, V)
+        return self.ln_f(x)
+
+    def project(self, h: torch.Tensor) -> torch.Tensor:
+        """Tied output layer: [..., d] -> [..., V]. Works for any leading shape."""
+        return F.linear(h, self.tok.weight)  # 出力層は埋め込みと共有
+
+    def forward(self, tgt_ids: torch.Tensor, memory: torch.Tensor) -> torch.Tensor:
+        return self.project(self.hidden(tgt_ids, memory))  # (B, L, V)
 
 
 class LyriDiffModel(nn.Module):
@@ -128,6 +135,10 @@ class LyriDiffModel(nn.Module):
 
     def forward(self, src_ids: torch.Tensor, tgt_ids: torch.Tensor) -> torch.Tensor:
         return self.denoiser(tgt_ids, self.encoder(src_ids))
+
+    def forward_hidden(self, src_ids: torch.Tensor, tgt_ids: torch.Tensor) -> torch.Tensor:
+        """Decoder states (B, L, d), before the vocabulary projection."""
+        return self.denoiser.hidden(tgt_ids, self.encoder(src_ids))
 
 
 def count_unique_params(module: nn.Module) -> int:

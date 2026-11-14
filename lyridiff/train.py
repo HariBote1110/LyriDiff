@@ -20,7 +20,7 @@ from torch.utils.data import DataLoader
 
 from lyridiff.config import CanvasConfig, preset
 from lyridiff.data import MixedDataset, PairPackDataset, SongWindowDataset, collate
-from lyridiff.diffusion import corrupt, line_positions, mdlm_loss, sample_context, sample_t
+from lyridiff.diffusion import corrupt, line_positions, mdlm_loss_masked, sample_context, sample_t
 from lyridiff.model import LyriDiffModel
 from lyridiff.shards import Bundle
 
@@ -202,11 +202,13 @@ def evaluate(model, dataset, canvas: CanvasConfig, *, seed: int, batch_size: int
                 gen = torch.Generator().manual_seed(seed + 1000 * bi + int(t_val * 10))
                 t = torch.full((batch["tgt"].shape[0],), t_val, dtype=torch.float32)
                 noisy, masked = corrupt(batch["tgt"], target_pos, t, gen)
-                logits = model(batch["src"].to(device), noisy.to(device))
-                out = mdlm_loss(
-                    logits,
+                h = model.forward_hidden(batch["src"].to(device), noisy.to(device))
+                masked_d = masked.to(device)
+                logits_masked = model.denoiser.project(h[masked_d])
+                out = mdlm_loss_masked(
+                    logits_masked,
                     batch["tgt"].to(device),
-                    masked.to(device),
+                    masked_d,
                     target_pos.to(device),
                     t.to(device),
                 )
@@ -311,8 +313,9 @@ def _run(cfg: TrainConfig, ckpt_dir: Path) -> dict:
         mb = training_batch(batch, canvas, step_generator(cfg.seed, step))
         mb = {k: v.to(device) for k, v in mb.items()}
         with _autocast(device):
-            logits = model(mb["src"], mb["noisy"])
-        out = mdlm_loss(logits, mb["tgt"], mb["masked"], mb["target_pos"], mb["t"])
+            h = model.forward_hidden(mb["src"], mb["noisy"])
+            logits_masked = model.denoiser.project(h[mb["masked"]])
+        out = mdlm_loss_masked(logits_masked, mb["tgt"], mb["masked"], mb["target_pos"], mb["t"])
         loss = out["loss"]
         if not math.isfinite(float(loss.detach())):
             raise FloatingPointError("non-finite loss")

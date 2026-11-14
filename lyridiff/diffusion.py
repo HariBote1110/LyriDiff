@@ -82,8 +82,20 @@ def mdlm_loss(
     target_pos: torch.Tensor,
     t: torch.Tensor,
 ) -> dict:
-    """Masked-diffusion ELBO-style loss.
+    """Masked-diffusion ELBO-style loss from full (B, L, V) logits. See mdlm_loss_masked."""
+    return mdlm_loss_masked(logits[masked], tgt, masked, target_pos, t)
 
+
+def mdlm_loss_masked(
+    logits_masked: torch.Tensor,
+    tgt: torch.Tensor,
+    masked: torch.Tensor,
+    target_pos: torch.Tensor,
+    t: torch.Tensor,
+) -> dict:
+    """Masked-diffusion ELBO-style loss from the logits of the masked positions only.
+
+    logits_masked is (N, V) with N = masked.sum(), rows in masked.nonzero() order (row-major).
     Cross-entropy over masked positions, weighted by 1 / t[b], summed and divided by the number of
     target positions in the whole batch (at least 1). Also returns unweighted CE and accuracy over
     masked positions, both detached (0 if nothing is masked), and the masked count.
@@ -91,29 +103,31 @@ def mdlm_loss(
     The text-only variants (ce_text, acc_text, n_masked_text) repeat the same unweighted metrics
     but keep only masked positions whose target is not PAD_ID, so padding does not dominate them.
     """
-    B, Lc, Vs = logits.shape
-    lg = _suppress_mask(logits)
-    ce = F.cross_entropy(lg.reshape(-1, Vs), tgt.reshape(-1), reduction="none").view(B, Lc)
-
-    weight = masked.to(ce.dtype) / t.to(device=ce.device, dtype=ce.dtype)[:, None]
+    lg = _suppress_mask(logits_masked)  # (N, V) float32
+    zero = torch.zeros((), device=lg.device)
     denom = max(1, int(target_pos.sum()))
-    loss = (ce * weight).sum() / denom
-
-    zero = torch.zeros((), device=logits.device)
     n_masked = int(masked.sum())
-    text = masked & (tgt != PAD_ID)
-    n_text = int(text.sum())
     if n_masked == 0:
+        # Depends on logits_masked (so backward works) but contributes nothing.
+        loss = logits_masked.sum() * 0.0
         return {"loss": loss, "ce": zero, "acc": zero, "n_masked": 0,
                 "ce_text": zero, "acc_text": zero, "n_masked_text": 0}
-    ce_mean = ce.detach()[masked].mean()
-    correct = (lg.detach().argmax(dim=-1) == tgt)[masked].float().mean()
+
+    rows = masked.nonzero(as_tuple=True)[0].to(lg.device)
+    tgt_m = tgt[masked].to(lg.device)
+    t_m = t.to(device=lg.device, dtype=lg.dtype)[rows]
+    ce = F.cross_entropy(lg, tgt_m, reduction="none")  # (N,)
+    loss = (ce / t_m).sum() / denom
+
+    correct = (lg.detach().argmax(dim=-1) == tgt_m).float()
+    text = tgt_m != PAD_ID
+    n_text = int(text.sum())
     if n_text == 0:
         ce_text, acc_text = zero, zero
     else:
         ce_text = ce.detach()[text].mean()
-        acc_text = (lg.detach().argmax(dim=-1) == tgt)[text].float().mean()
-    return {"loss": loss, "ce": ce_mean, "acc": correct, "n_masked": n_masked,
+        acc_text = correct[text].mean()
+    return {"loss": loss, "ce": ce.detach().mean(), "acc": correct.mean(), "n_masked": n_masked,
             "ce_text": ce_text, "acc_text": acc_text, "n_masked_text": n_text}
 
 
