@@ -1,0 +1,93 @@
+{
+  "max_chars": 200,
+  "corpora": {
+    "jesc": {
+      "archive": "jesc_split.tar.gz",
+      "sha256": "9cc6f2b31225d84b204a1bc4599e5fbb158d5739ba4aa76eab30fea05ed8ccd5",
+      "read": 2797388,
+      "kept_train": 2783011,
+      "kept_val": 2744,
+      "dropped": {
+        "empty": 0,
+        "special": 0,
+        "too_long": 889,
+        "no_japanese": 4548,
+        "no_latin": 575,
+        "length_ratio": 5621,
+        "identical": 0
+      },
+      "duplicates": 0,
+      "wall_seconds": 23.3
+    },
+    "tatoeba": {
+      "archive": "tatoeba.zip",
+      "sha256": "a65a2f68dd995e6ac98c6747a7d77cfef97c0c97a284e299c08249b8b83c48a5",
+      "read": 220271,
+      "kept_train": 219347,
+      "kept_val": 231,
+      "dropped": {
+        "empty": 0,
+        "special": 0,
+        "too_long": 211,
+        "no_japanese": 0,
+        "no_latin": 0,
+        "length_ratio": 5,
+        "identical": 0
+      },
+      "duplicates": 477,
+      "wall_seconds": 1.5
+    },
+    "kftt": {
+      "archive": "kftt.zip",
+      "sha256": "b19473a46acce4b47e6f3db1cae9c548fa8d52fd82c0bc1847ee7187d13c8b09",
+      "read": 440286,
+      "kept_train": 332342,
+      "kept_val": 334,
+      "dropped": {
+        "empty": 1,
+        "special": 0,
+        "too_long": 90322,
+        "no_japanese": 264,
+        "no_latin": 745,
+        "length_ratio": 5498,
+        "identical": 2
+      },
+      "duplicates": 10778,
+      "wall_seconds": 7.0
+    },
+    "wikimatrix": {
+      "archive": "wikimatrix.zip",
+      "sha256": "ee721e4eff49342cb42f6533c74d66f90165d05566bd5e545666e61571a44898",
+      "read": 851707,
+      "kept_train": 767411,
+      "kept_val": 795,
+      "dropped": {
+        "empty": 1,
+        "special": 0,
+        "too_long": 78467,
+        "no_japanese": 2033,
+        "no_latin": 2969,
+        "length_ratio": 11,
+        "identical": 0
+      },
+      "duplicates": 20,
+      "wall_seconds": 15.6
+    }
+  },
+  "totals": {
+    "read": 4309652,
+    "kept_train": 4102111,
+    "kept_val": 4104,
+    "dropped": {
+      "empty": 2,
+      "special": 0,
+      "too_long": 169889,
+      "no_japanese": 6845,
+      "no_latin": 4289,
+      "length_ratio": 11135,
+      "identical": 2
+    },
+    "duplicates": 11275
+  },
+  "wall_seconds": 47.4
+}
