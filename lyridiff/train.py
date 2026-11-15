@@ -20,7 +20,14 @@ from torch.utils.data import DataLoader
 
 from lyridiff.config import CanvasConfig, preset
 from lyridiff.data import MixedDataset, PairPackDataset, SongWindowDataset, collate
-from lyridiff.diffusion import corrupt, line_positions, mdlm_loss_masked, sample_context, sample_t
+from lyridiff.diffusion import (
+    corrupt,
+    line_positions,
+    masked_loss_sums,
+    mdlm_loss_masked,
+    sample_context,
+    sample_t,
+)
 from lyridiff.model import LyriDiffModel
 from lyridiff.shards import Bundle
 
@@ -182,44 +189,59 @@ def _update_batches(dataset, cfg: TrainConfig, start: int, total: int):
 
 
 @torch.no_grad()
-def evaluate(model, dataset, canvas: CanvasConfig, *, seed: int, batch_size: int, n_batches: int, device) -> dict:
+def evaluate(
+    model, dataset, canvas: CanvasConfig, *, seed: int, batch_size: int, n_batches: int, device,
+    max_positions: int = 4096,
+) -> dict:
     """Mean validation loss, CE and accuracy over the first n_batches batches and the t grid.
 
     Masking is seeded per (batch index, t), so the same weights always give the same numbers.
+    The vocabulary projection runs over at most max_positions masked positions at a time.
     """
     if hasattr(dataset, "set_epoch"):
         dataset.set_epoch(0)
     loader = DataLoader(dataset, batch_size=batch_size, shuffle=False, collate_fn=collate)
+    dev = torch.device(device)
+    is_cuda = dev.type == "cuda"
     was_training = model.training
     model.eval()
+    if is_cuda:
+        torch.cuda.empty_cache()
     sums = {"loss": 0.0, "ce": 0.0, "acc": 0.0, "ce_text": 0.0, "acc_text": 0.0}
     count = 0
     try:
         for bi, batch in enumerate(itertools.islice(loader, n_batches)):
             n_ctx = torch.zeros_like(batch["n_lines"])
             _, target_pos = line_positions(batch["n_lines"], n_ctx, canvas)
+            denom = max(1, int(target_pos.sum()))
             for t_val in VAL_T_GRID:
                 gen = torch.Generator().manual_seed(seed + 1000 * bi + int(t_val * 10))
                 t = torch.full((batch["tgt"].shape[0],), t_val, dtype=torch.float32)
                 noisy, masked = corrupt(batch["tgt"], target_pos, t, gen)
-                h = model.forward_hidden(batch["src"].to(device), noisy.to(device))
-                masked_d = masked.to(device)
-                logits_masked = model.denoiser.project(h[masked_d])
-                out = mdlm_loss_masked(
-                    logits_masked,
-                    batch["tgt"].to(device),
-                    masked_d,
-                    target_pos.to(device),
-                    t.to(device),
-                )
-                sums["loss"] += float(out["loss"])
-                sums["ce"] += float(out["ce"])
-                sums["acc"] += float(out["acc"])
-                sums["ce_text"] += float(out["ce_text"])
-                sums["acc_text"] += float(out["acc_text"])
+                with _autocast(dev):
+                    h = model.forward_hidden(batch["src"].to(device), noisy.to(device))
+                rows, cols = masked.to(device).nonzero(as_tuple=True)
+                tgt_m = batch["tgt"].to(device)[rows, cols]
+                t_m = t.to(device)[rows]
+                acc = {"loss_num": 0.0, "ce_sum": 0.0, "correct": 0, "n": 0,
+                       "ce_text_sum": 0.0, "correct_text": 0, "n_text": 0}
+                for start in range(0, rows.shape[0], max_positions):
+                    end = start + max_positions
+                    with _autocast(dev):
+                        logits = model.denoiser.project(h[rows[start:end], cols[start:end]])
+                    part = masked_loss_sums(logits, tgt_m[start:end], t_m[start:end])
+                    for k in acc:
+                        acc[k] += part[k]
+                sums["loss"] += acc["loss_num"] / denom
+                sums["ce"] += acc["ce_sum"] / acc["n"] if acc["n"] else 0.0
+                sums["acc"] += acc["correct"] / acc["n"] if acc["n"] else 0.0
+                sums["ce_text"] += acc["ce_text_sum"] / acc["n_text"] if acc["n_text"] else 0.0
+                sums["acc_text"] += acc["correct_text"] / acc["n_text"] if acc["n_text"] else 0.0
                 count += 1
     finally:
         model.train(was_training)
+    if is_cuda:
+        torch.cuda.empty_cache()
     if count == 0:
         raise ValueError("validation dataset yields no batches")
     return {

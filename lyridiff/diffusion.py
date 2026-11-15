@@ -131,6 +131,30 @@ def mdlm_loss_masked(
             "ce_text": ce_text, "acc_text": acc_text, "n_masked_text": n_text}
 
 
+def masked_loss_sums(logits_chunk: torch.Tensor, tgt_chunk: torch.Tensor, t_chunk: torch.Tensor) -> dict:
+    """Sums over one chunk of masked positions, so validation can project them in pieces.
+
+    logits_chunk is (n, V); tgt_chunk and t_chunk are (n,) targets and noise levels of the same positions.
+    Returns Python numbers with the same definitions as mdlm_loss_masked, before any division:
+    loss_num (sum of ce / t), ce_sum, correct, n, and ce_text_sum, correct_text, n_text (non-PAD only).
+    """
+    lg = _suppress_mask(logits_chunk)  # (n, V) float32
+    tgt = tgt_chunk.to(lg.device)
+    t = t_chunk.to(device=lg.device, dtype=lg.dtype)
+    ce = F.cross_entropy(lg, tgt, reduction="none").detach()
+    correct = lg.detach().argmax(dim=-1) == tgt
+    text = tgt != PAD_ID
+    return {
+        "loss_num": float((ce / t).double().sum()),
+        "ce_sum": float(ce.double().sum()),
+        "correct": int(correct.sum()),
+        "n": int(lg.shape[0]),
+        "ce_text_sum": float(ce[text].double().sum()),
+        "correct_text": int(correct[text].sum()),
+        "n_text": int(text.sum()),
+    }
+
+
 def remaining_masks(m_total: int, step: int, steps: int) -> int:
     """Masks left after `step` (1-based) of `steps`: ceil(m_total * cos(pi/2 * step / steps)); 0 at the end."""
     if step >= steps:
