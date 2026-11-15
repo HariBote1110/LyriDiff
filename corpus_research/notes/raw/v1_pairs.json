@@ -1,0 +1,92 @@
+{
+  "splits": {
+    "train": {
+      "songs_in": 49042,
+      "songs_kept": 48764,
+      "songs_no_segments": 1,
+      "segments": 52630,
+      "lines_in": 1967184,
+      "lines_kept": 1960338,
+      "song_reasons": {
+        "no_result": 0,
+        "http_error": 5,
+        "blocked": 167,
+        "unaligned": 105
+      },
+      "line_reasons": {
+        "empty": 0,
+        "identical": 6050,
+        "no_japanese": 623,
+        "length_ratio": 75,
+        "repeated_char": 98,
+        "special": 0
+      }
+    },
+    "val": {
+      "songs_in": 464,
+      "songs_kept": 463,
+      "songs_no_segments": 0,
+      "segments": 502,
+      "lines_in": 17824,
+      "lines_kept": 17754,
+      "song_reasons": {
+        "no_result": 0,
+        "http_error": 0,
+        "blocked": 0,
+        "unaligned": 1
+      },
+      "line_reasons": {
+        "empty": 0,
+        "identical": 68,
+        "no_japanese": 0,
+        "length_ratio": 2,
+        "repeated_char": 0,
+        "special": 0
+      }
+    },
+    "test": {
+      "songs_in": 494,
+      "songs_kept": 492,
+      "songs_no_segments": 0,
+      "segments": 521,
+      "lines_in": 20665,
+      "lines_kept": 20616,
+      "song_reasons": {
+        "no_result": 0,
+        "http_error": 0,
+        "blocked": 2,
+        "unaligned": 0
+      },
+      "line_reasons": {
+        "empty": 0,
+        "identical": 47,
+        "no_japanese": 2,
+        "length_ratio": 0,
+        "repeated_char": 0,
+        "special": 0
+      }
+    }
+  },
+  "totals": {
+    "songs_in": 50000,
+    "songs_kept": 49719,
+    "songs_no_segments": 1,
+    "segments": 53653,
+    "lines_in": 2005673,
+    "lines_kept": 1998708,
+    "song_reasons": {
+      "no_result": 0,
+      "http_error": 5,
+      "blocked": 169,
+      "unaligned": 106
+    },
+    "line_reasons": {
+      "empty": 0,
+      "identical": 6165,
+      "no_japanese": 625,
+      "length_ratio": 77,
+      "repeated_char": 98,
+      "special": 0
+    }
+  }
+}
