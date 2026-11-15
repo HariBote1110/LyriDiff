@@ -496,6 +496,36 @@ API 呼び出しは無く、**手動のコピー＆ペースト方式**である
 - **[確認済]** 評価の基準と物差し（2026-11-16）: test 分割は 494 曲中 492 曲、ユーザーの英語 40 曲は 38 曲に教師訳（API）の基準訳がある。教師訳に対する chrF / BLEU は、FuguMT が test 分割で 8.7 / 3.1、40 曲で 9.0 / 2.7。同じ 40 曲で Mac mini の Q4 の教師訳は 67.8 / 65.1。既存の小型モデルと教師のあいだに大きな幅があり、学習したモデルがこの間のどこに来るかを測れる。
 - **[未検証]** FuguMT の値が低いのは、訳の質だけでなく文体の違い（歌詞の口調と一般文の訳し方）も含む。chrF / BLEU は教師訳への近さを測るもので、訳の良し悪しそのものではない。
 
+### 8.6 学習を始める手順
+
+**[確認済]** 2026-11-16 時点で、下の入力がすべてそろっている。スクリプトは小さい構成で実地に通した（8.5）。本番の構成では未実行。
+
+| 入力 | 場所 |
+| :--- | :--- |
+| トークナイザ | `/Volumes/ExtendSSD-W/LyriDiff/data/tok_v1/spm32k.model` |
+| 束（歌詞 train / val / test、一般対訳 train / val） | `/Volumes/ExtendSSD-W/LyriDiff/data/bundles_v1/` |
+| 評価曲と基準訳、FuguMT の訳 | `data/eval/`（test 分割 492 曲、ユーザーの英語 38 曲） |
+
+```bash
+T=train_research/tools/colab_train.sh; B=/Volumes/ExtendSSD-W/LyriDiff/data/bundles_v1; N=lyridiff-train
+$T new $N A100 && $T push-code $N
+for d in general_train general_val lyrics_train lyrics_val; do $T push-dir $N $B/$d /content/bundles/$d; done
+# ① 土台
+$T start $N s1 -- --ckpt-dir /content/ckpt/s1 --train-bundle /content/bundles/general_train --train-mode pairs \
+  --val-bundle /content/bundles/general_val --val-mode pairs --preset s195 --batch-size 128 --lr 3e-4 \
+  --warmup-steps 4000 --total-steps 30000 --val-every 2000 --ckpt-every 2000 --num-workers 4
+$T sync $N s1 /content/ckpt/s1 /Volumes/ExtendSSD-W/LyriDiff/ckpt/s1 30 240
+# ② 歌詞（① の重みから）
+$T start $N s2 -- --ckpt-dir /content/ckpt/s2 --train-bundle /content/bundles/lyrics_train --train-mode songs \
+  --general-bundle /content/bundles/general_train --mix-general 0.1 --val-bundle /content/bundles/lyrics_val --val-mode songs \
+  --init-from /content/ckpt/s1/latest.pt --preset s195 --batch-size 128 --lr 2e-4 \
+  --warmup-steps 4000 --total-steps 78000 --val-every 2000 --ckpt-every 2000 --num-workers 4
+$T sync $N s2 /content/ckpt/s2 /Volumes/ExtendSSD-W/LyriDiff/ckpt/s2 30 600 stop
+```
+
+- セッションが切れたら、`new` → `push-code` → 束と回収済みのチェックポイントを `push-dir` で戻す → 同じ引数で `start`（続きから再開する）。
+- 学習後は、回収したチェックポイントを `python -m lyridiff.cli.evaluate` に渡して、test 分割と 40 曲を訳して採点する。
+
 ---
 
 ## 9. 未決定の論点
