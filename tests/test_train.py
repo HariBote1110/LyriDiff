@@ -1,6 +1,7 @@
 """Tests for the training loop lyridiff.train and its CLI (model-spec section 7). CPU only, tiny preset."""
 
 import dataclasses
+import itertools
 import json
 import math
 import os
@@ -10,8 +11,10 @@ import numpy as np
 import pytest
 import torch
 import torch.nn as nn
+from torch.utils.data import DataLoader
 
 import lyridiff.train as train_mod
+from lyridiff.diffusion import corrupt, line_positions, mdlm_loss_masked
 from lyridiff.cli.train import main as cli_main
 from lyridiff.config import MASK_ID, CanvasConfig
 from lyridiff.data import SongWindowDataset, collate
@@ -276,6 +279,64 @@ def test_evaluate_is_deterministic_and_logged(tmp_path):
     for rec in val_lines:
         assert set(rec) == VAL_FIELDS
         assert all(math.isfinite(rec[k]) for k in VAL_FIELDS)
+
+
+def _reference_evaluate(model, dataset, canvas, *, seed, batch_size, n_batches) -> dict:
+    """Whole-batch reference: mdlm_loss_masked on all masked rows at once, no chunking."""
+    if hasattr(dataset, "set_epoch"):
+        dataset.set_epoch(0)
+    loader = DataLoader(dataset, batch_size=batch_size, shuffle=False, collate_fn=collate)
+    keys = ("loss", "ce", "acc", "ce_text", "acc_text")
+    sums = {k: 0.0 for k in keys}
+    count = 0
+    model.eval()
+    with torch.no_grad():
+        for bi, batch in enumerate(itertools.islice(loader, n_batches)):
+            n_ctx = torch.zeros_like(batch["n_lines"])
+            _, target_pos = line_positions(batch["n_lines"], n_ctx, canvas)
+            for t_val in train_mod.VAL_T_GRID:
+                gen = torch.Generator().manual_seed(seed + 1000 * bi + int(t_val * 10))
+                t = torch.full((batch["tgt"].shape[0],), t_val, dtype=torch.float32)
+                noisy, masked = corrupt(batch["tgt"], target_pos, t, gen)
+                h = model.forward_hidden(batch["src"], noisy)
+                out = mdlm_loss_masked(model.denoiser.project(h[masked]), batch["tgt"], masked, target_pos, t)
+                for k in keys:
+                    sums[k] += float(out[k])
+                count += 1
+    return {f"val_{k}": v / count for k, v in sums.items()}
+
+
+def test_evaluate_chunking_does_not_change_results(tmp_path):
+    val = make_bundle(tmp_path / "v", seed=21)
+    torch.manual_seed(0)
+    model = LyriDiffModel(make_preset("tiny", vocab=64, canvas=CANVAS))
+    model.eval()
+    ds = SongWindowDataset(Bundle(val), CANVAS)
+    kw = dict(seed=3, batch_size=4, n_batches=2, device="cpu")
+    reference = _reference_evaluate(model, ds, CANVAS, seed=3, batch_size=4, n_batches=2)
+    whole = evaluate(model, ds, CANVAS, max_positions=10**9, **kw)
+    chunked = evaluate(model, ds, CANVAS, max_positions=7, **kw)
+    assert set(chunked) == set(reference)
+    for name in reference:
+        assert chunked[name] == pytest.approx(reference[name], rel=1e-5, abs=1e-6), name
+        assert chunked[name] == pytest.approx(whole[name], rel=1e-5, abs=1e-6), name
+
+
+def test_evaluate_projects_at_most_max_positions_at_once(tmp_path, monkeypatch):
+    val = make_bundle(tmp_path / "v", seed=22)
+    model = LyriDiffModel(make_preset("tiny", vocab=64, canvas=CANVAS))
+    ds = SongWindowDataset(Bundle(val), CANVAS)
+    seen = []
+    real = train_mod.masked_loss_sums
+
+    def spy(logits, tgt, t):
+        seen.append(int(logits.shape[0]))
+        return real(logits, tgt, t)
+
+    monkeypatch.setattr(train_mod, "masked_loss_sums", spy)
+    evaluate(model, ds, CANVAS, seed=0, batch_size=4, n_batches=2, device="cpu", max_positions=7)
+    assert seen and max(seen) <= 7
+    assert sum(seen) > 7
 
 
 def test_pairs_and_mixed_modes_run(tmp_path):

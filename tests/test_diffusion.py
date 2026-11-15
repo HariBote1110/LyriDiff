@@ -9,6 +9,7 @@ from lyridiff.config import MASK_ID, PAD_ID, CanvasConfig
 from lyridiff.diffusion import (
     corrupt,
     line_positions,
+    masked_loss_sums,
     mdlm_loss,
     mdlm_loss_masked,
     remaining_masks,
@@ -499,6 +500,34 @@ def _assert_same_loss_dict(a: dict, b: dict) -> None:
         assert float(a[k]) == pytest.approx(float(b[k]), rel=1e-5, abs=1e-6), k
     for k in _COUNT_KEYS:
         assert int(a[k]) == int(b[k]), k
+
+
+@pytest.mark.parametrize("seed", [0, 1, 6])
+@pytest.mark.parametrize("chunk", [1, 3, 7, 10**6])
+def test_masked_loss_sums_over_chunks_equal_mdlm_loss_masked(seed, chunk):
+    logits, tgt, masked, target_pos, t = _loss_inputs(seed)
+    if seed == 6:
+        tgt = tgt.clone()
+        tgt[:, :4] = PAD_ID
+        masked = masked.clone()
+        masked[:, :4] = True
+    rows, cols = masked.nonzero(as_tuple=True)
+    lg, tg, tt = logits[rows, cols], tgt[rows, cols], t[rows]
+    total: dict = {}
+    for start in range(0, lg.shape[0], chunk):
+        part = masked_loss_sums(lg[start:start + chunk], tg[start:start + chunk], tt[start:start + chunk])
+        for k, v in part.items():
+            total[k] = total.get(k, 0.0) + v
+    ref = mdlm_loss_masked(logits[masked], tgt, masked, target_pos, t)
+    denom = max(1, int(target_pos.sum()))
+    assert total["n"] == int(ref["n_masked"])
+    assert total["n_text"] == int(ref["n_masked_text"])
+    assert total["loss_num"] / denom == pytest.approx(float(ref["loss"]), rel=1e-5, abs=1e-6)
+    assert total["ce_sum"] / total["n"] == pytest.approx(float(ref["ce"]), rel=1e-5, abs=1e-6)
+    assert total["correct"] / total["n"] == pytest.approx(float(ref["acc"]), rel=1e-5, abs=1e-6)
+    if total["n_text"] > 0:
+        assert total["ce_text_sum"] / total["n_text"] == pytest.approx(float(ref["ce_text"]), rel=1e-5, abs=1e-6)
+        assert total["correct_text"] / total["n_text"] == pytest.approx(float(ref["acc_text"]), rel=1e-5, abs=1e-6)
 
 
 @pytest.mark.parametrize("seed", [0, 1, 2, 3])
