@@ -191,7 +191,7 @@ cmd_start() {
   [[ "$stage" =~ ^[A-Za-z0-9_-]+$ ]] || die "bad STAGE name: $stage"
   [ $# -gt 0 ] || die "no arguments given for lyridiff.cli.train"
   args=$(printf '%q ' "$@")
-  script=$(printf '#!/bin/bash\nset -e\ncd /content/repo\nexport PYTHONUNBUFFERED=1\npython -m lyridiff.cli.train %s> /content/%s.log 2>&1\n' "$args" "$stage")
+  script=$(printf '#!/bin/bash\nset -e\ncd /content/repo\nexport PYTHONUNBUFFERED=1\nexport PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True\npython -m lyridiff.cli.train %s> /content/%s.log 2>&1\n' "$args" "$stage")
   b64=$(printf '%s' "$script" | base64 | tr -d '\n')
   n=$(train_count "$name") || die "cannot query the VM"
   [ "$n" = 0 ] || die "$n training process(es) already running; refusing to start"
