@@ -1,6 +1,7 @@
 """Tests for lyridiff.data (model-spec section 6.2)."""
 
 import numpy as np
+import pytest
 import torch
 from torch.utils.data import DataLoader, Dataset
 
@@ -118,6 +119,92 @@ def test_song_window_tensor_format(tmp_path):
     assert item["src"].dtype == torch.int64 and item["tgt"].dtype == torch.int64
     assert item["src"].shape == (K * S,) and item["tgt"].shape == (K * S,)
     assert isinstance(item["n_lines"], int)
+
+
+CANVAS8 = CanvasConfig(k_lines=8, slot_len=4)
+
+
+def lined_songs(sizes, overlong=()):
+    """Songs with the given line counts. Line g (counted over the bundle) has first token 1000 + 2 g
+    on the source side and 1001 + 2 g on the target side; lines g in `overlong` have 5 tokens (> S = 4)."""
+    songs, g = [], 0
+    for n in sizes:
+        src, tgt = [], []
+        for _ in range(n):
+            length = 5 if g in overlong else 2
+            src.append([1000 + 2 * g] + [7] * (length - 1))
+            tgt.append([1001 + 2 * g] + [7] * (length - 1))
+            g += 1
+        songs.append((src, tgt))
+    return songs
+
+
+def ref_stride_windows(songs, k, s, stride):
+    """Plain-Python reference for stride windows: (song index, start, end) in song-local lines,
+    plus the number of excluded windows."""
+    windows, excluded = [], 0
+    for j, (src, tgt) in enumerate(songs):
+        n = len(src)
+        starts = [0] + [m * stride for m in range(1, n + 1) if m * stride + k <= n]
+        for start in starts:
+            end = min(start + k, n)
+            if any(len(x) > s for x in src[start:end] + tgt[start:end]):
+                excluded += 1
+                continue
+            windows.append((j, start, end))
+    return windows, excluded
+
+
+def test_song_window_stride_gives_expected_windows(tmp_path):
+    songs = lined_songs([3, 10, 25])
+    bundle = build(tmp_path, songs)
+    ds = SongWindowDataset(bundle, CANVAS8, stride=4)
+    # global line ranges: song 0 = [0, 3), song 1 = [3, 13), song 2 = [13, 38)
+    # song 0: starts {0} -> [0, 3); song 1: starts {0} (4 + 8 > 10) -> [0, 8) of song 1;
+    # song 2: starts {0, 4, 8, 12, 16} -> five full windows of 8 lines.
+    expected = [(0, 3), (3, 11), (13, 21), (17, 25), (21, 29), (25, 33), (29, 37)]
+    assert len(ds) == len(expected) == 7
+    assert ds.n_excluded == 0
+    assert [(int(s), int(e)) for s, e in zip(ds._starts, ds._ends)] == expected
+
+
+def test_song_window_stride_matches_reference(tmp_path):
+    songs = lined_songs([3, 10, 25, 40, 9])
+    bundle = build(tmp_path, songs)
+    ds = SongWindowDataset(bundle, CANVAS8, stride=4)
+    windows, excluded = ref_stride_windows(songs, k=8, s=4, stride=4)
+    assert len(ds) == len(windows) and ds.n_excluded == excluded
+    for idx, (j, start, end) in enumerate(windows):
+        item = ds[idx]
+        assert item["n_lines"] == end - start
+        assert torch.equal(item["src"], torch.from_numpy(ref_pack(songs[j][0][start:end], CANVAS8)))
+        assert torch.equal(item["tgt"], torch.from_numpy(ref_pack(songs[j][1][start:end], CANVAS8)))
+
+
+def test_song_window_stride_excludes_exactly_windows_with_overlong_line(tmp_path):
+    songs = lined_songs([25], overlong={17})  # global line 17 is song-local line 17
+    bundle = build(tmp_path, songs)
+    ds = SongWindowDataset(bundle, CANVAS8, stride=4)
+    # stride windows start at 0, 4, 8, 12, 16; only starts 12 ([12, 20)) and 16 ([16, 24)) contain line 17
+    assert ds.n_excluded == 2
+    assert len(ds) == 3
+    assert [(int(s), int(e)) for s, e in zip(ds._starts, ds._ends)] == [(0, 8), (4, 12), (8, 16)]
+
+
+def test_song_window_stride_none_matches_old_enumeration(tmp_path):
+    songs = make_songs(seed=12, n_songs=30)
+    bundle = build(tmp_path, songs)
+    ds = SongWindowDataset(bundle, CANVAS, stride=None)
+    items, excluded = ref_windows(songs)
+    assert len(ds) == len(items) and ds.n_excluded == excluded
+
+
+def test_song_window_stride_below_one_raises(tmp_path):
+    bundle = build(tmp_path, lined_songs([3]))
+    with pytest.raises(ValueError):
+        SongWindowDataset(bundle, CANVAS8, stride=0)
+    with pytest.raises(ValueError):
+        SongWindowDataset(bundle, CANVAS8, stride=-2)
 
 
 # ---------------------------------------------------------------- PairPackDataset
