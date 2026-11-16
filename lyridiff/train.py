@@ -61,6 +61,8 @@ class TrainConfig:
     ckpt_every: int = 2000
     keep_ckpts: int = 3
     seed: int = 0
+    window_stride: int = 0  # 0 = every start line (v1); > 0 = SongWindowDataset stride (songs mode only)
+    p_no_context: float = 0.5  # probability that a training example has no context lines
     num_workers: int = 0
     device: str = "auto"
 
@@ -99,10 +101,12 @@ def step_generator(seed: int, step: int) -> torch.Generator:
     return g
 
 
-def training_batch(batch: dict, canvas: CanvasConfig, generator: torch.Generator) -> dict:
+def training_batch(
+    batch: dict, canvas: CanvasConfig, generator: torch.Generator, p_no_context: float = 0.5
+) -> dict:
     """Draw context lines, positions and noise levels, then corrupt the target (model-spec 5.1)."""
     n_lines = batch["n_lines"]
-    n_ctx = sample_context(n_lines, generator)
+    n_ctx = sample_context(n_lines, generator, p_none=p_no_context)
     _, target_pos = line_positions(n_lines, n_ctx, canvas)
     t = sample_t(int(n_lines.shape[0]), generator)
     noisy, masked = corrupt(batch["tgt"], target_pos, t, generator)
@@ -131,18 +135,24 @@ def build_model(cfg: TrainConfig) -> LyriDiffModel:
     return LyriDiffModel(preset(cfg.preset, vocab=cfg.vocab, canvas=canvas))
 
 
-def _build_dataset(mode: str, bundle_path: str, canvas: CanvasConfig, seed: int):
+def _build_dataset(mode: str, bundle_path: str, canvas: CanvasConfig, seed: int, stride: int | None = None):
     if mode == "songs":
-        return SongWindowDataset(Bundle(bundle_path), canvas)
+        return SongWindowDataset(Bundle(bundle_path), canvas, stride=stride)
     if mode == "pairs":
         return PairPackDataset(Bundle(bundle_path), canvas, seed=seed)
     raise ValueError(f"unknown dataset mode {mode!r}")
 
 
+def _window_stride(cfg: TrainConfig) -> int | None:
+    return cfg.window_stride if cfg.window_stride > 0 else None
+
+
 def _build_train_dataset(cfg: TrainConfig, canvas: CanvasConfig):
     if cfg.train_mode not in ("songs", "pairs"):
         raise ValueError(f"unknown train_mode {cfg.train_mode!r}")
-    primary = _build_dataset(cfg.train_mode, cfg.train_bundle, canvas, cfg.seed)
+    primary = _build_dataset(
+        cfg.train_mode, cfg.train_bundle, canvas, cfg.seed, stride=_window_stride(cfg)
+    )
     if cfg.general_bundle is None:
         return primary
     if cfg.train_mode != "songs":
@@ -318,7 +328,10 @@ def _run(cfg: TrainConfig, ckpt_dir: Path) -> dict:
         ema = ck["ema"]
 
     dataset = _build_train_dataset(cfg, canvas)
-    val_ds = _build_dataset(cfg.val_mode, cfg.val_bundle, canvas, cfg.seed) if cfg.val_bundle else None
+    val_ds = (
+        _build_dataset(cfg.val_mode, cfg.val_bundle, canvas, cfg.seed, stride=_window_stride(cfg))
+        if cfg.val_bundle else None
+    )
     eval_model = build_model(cfg).to(device) if val_ds is not None else None
 
     model.train()
@@ -332,7 +345,7 @@ def _run(cfg: TrainConfig, ckpt_dir: Path) -> dict:
         for group in optimiser.param_groups:
             group["lr"] = lr
 
-        mb = training_batch(batch, canvas, step_generator(cfg.seed, step))
+        mb = training_batch(batch, canvas, step_generator(cfg.seed, step), p_no_context=cfg.p_no_context)
         mb = {k: v.to(device) for k, v in mb.items()}
         with _autocast(device):
             h = model.forward_hidden(mb["src"], mb["noisy"])
