@@ -25,11 +25,17 @@ class SongWindowDataset(Dataset):
     """Every (song, start line) window lines[start : min(start + K, song end)].
 
     Windows containing a line longer than S on either side are excluded (counted in n_excluded).
+
+    stride=None enumerates every start line. stride=s (s >= 1) uses, per song of m lines, the starts
+    {0} | {j * s : j >= 1, j * s + K <= m}, so that a song is covered by windows s lines apart.
     """
 
-    def __init__(self, bundle: Bundle, canvas: CanvasConfig):
+    def __init__(self, bundle: Bundle, canvas: CanvasConfig, stride: int | None = None):
+        if stride is not None and stride < 1:
+            raise ValueError(f"stride must be None or >= 1, got {stride}")
         self.bundle = bundle
         self.canvas = canvas
+        self.stride = stride
         n = bundle.n_lines
         song_ends = np.fromiter(
             (bundle.song_slice(j)[1] for j in range(bundle.n_songs)),
@@ -43,8 +49,21 @@ class SongWindowDataset(Dataset):
         cum = np.zeros(n + 1, dtype=np.int64)
         np.cumsum(overlong, out=cum[1:])
 
-        starts = np.arange(n, dtype=np.int64)
-        ends = np.minimum(starts + canvas.k_lines, line_end)
+        if stride is None:
+            starts = np.arange(n, dtype=np.int64)
+        else:
+            K = canvas.k_lines
+            parts = []
+            for j in range(bundle.n_songs):
+                a, b = bundle.song_slice(j)
+                m = b - a
+                if m == 0:
+                    continue
+                n_full = max(0, (m - K) // stride)  # multiples j * stride with j >= 1 and j * stride + K <= m
+                offsets = np.arange(0, n_full + 1, dtype=np.int64) * stride
+                parts.append(a + offsets)
+            starts = np.concatenate(parts) if parts else np.zeros(0, dtype=np.int64)
+        ends = np.minimum(starts + canvas.k_lines, line_end[starts])
         bad = (cum[ends] - cum[starts]) > 0
 
         self._starts = starts[~bad]
