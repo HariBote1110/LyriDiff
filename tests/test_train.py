@@ -25,6 +25,7 @@ from lyridiff.train import (
     TrainConfig,
     ema_update,
     evaluate,
+    expand_positions,
     lr_at,
     param_groups,
     step_generator,
@@ -422,6 +423,103 @@ def test_loss_decreases_on_memorisable_problem(tmp_path):
     losses = [rec["loss"] for rec in read_log(Path(cfg.ckpt_dir))]
     assert len(losses) == 60
     assert np.mean(losses[-10:]) < np.mean(losses[:10])
+
+
+def _pos_state(old_k: int, slot_len: int, d: int, seed: int = 0) -> dict:
+    g = torch.Generator().manual_seed(seed)
+    return {
+        "encoder.pos": torch.randn(old_k * slot_len, d, generator=g),
+        "denoiser.pos": torch.randn(old_k * slot_len, d, generator=g),
+        "other.weight": torch.randn(3, 2, generator=g),
+    }
+
+
+def test_expand_positions_shapes_dtype_and_copied_keys():
+    st = _pos_state(2, 3, 5)
+    out = expand_positions(st, 2, 4, 3, seed=7)
+    assert out["encoder.pos"].shape == (12, 5) and out["denoiser.pos"].shape == (12, 5)
+    assert out["encoder.pos"].dtype == st["encoder.pos"].dtype
+    assert out["other.weight"] is st["other.weight"]
+
+
+def test_expand_positions_keeps_old_lines_bit_identical():
+    st = _pos_state(2, 3, 5)
+    out = expand_positions(st, 2, 4, 3, seed=7)
+    for key in ("encoder.pos", "denoiser.pos"):
+        assert torch.equal(out[key][:6], st[key]), key
+
+
+def test_expand_positions_new_lines_wrap_and_share_one_vector_per_line():
+    old_k, S, d = 2, 3, 5
+    st = _pos_state(old_k, S, d)
+    out = expand_positions(st, old_k, 5, S, seed=7)
+    shared = {}
+    for key in ("encoder.pos", "denoiser.pos"):
+        old, new = st[key], out[key]
+        for k in range(old_k, 5):
+            src = old[(k % old_k) * S : (k % old_k + 1) * S]
+            diff = new[k * S : (k + 1) * S] - src
+            assert torch.allclose(diff, diff[0].expand_as(diff), atol=1e-6), (key, k)
+            assert float(diff[0].abs().max()) > 0.0, (key, k)
+            shared.setdefault(k, []).append(diff[0])
+    for k, (enc, den) in shared.items():
+        assert torch.allclose(enc, den, atol=1e-6), f"line {k}: same e_k for both keys"
+
+
+def test_expand_positions_is_deterministic_and_seed_dependent():
+    st = _pos_state(2, 3, 5)
+    a = expand_positions(st, 2, 4, 3, seed=1)
+    b = expand_positions(st, 2, 4, 3, seed=1)
+    c = expand_positions(st, 2, 4, 3, seed=2)
+    for key in ("encoder.pos", "denoiser.pos"):
+        assert torch.equal(a[key], b[key])
+        assert not torch.equal(a[key][6:], c[key][6:])
+
+
+def test_expand_positions_does_not_mutate_input():
+    st = _pos_state(2, 3, 5)
+    before = {k: v.clone() for k, v in st.items()}
+    expand_positions(st, 2, 4, 3, seed=1)
+    for k in st:
+        assert torch.equal(st[k], before[k]), k
+
+
+def test_expand_positions_same_k_is_identity_and_shrinking_raises():
+    st = _pos_state(2, 3, 5)
+    same = expand_positions(st, 2, 2, 3, seed=0)
+    for k in st:
+        assert torch.equal(same[k], st[k]), k
+    with pytest.raises(ValueError):
+        expand_positions(_pos_state(3, 3, 5), 3, 2, 3, seed=0)
+
+
+def test_init_from_smaller_k_expands_positions_and_trains(tmp_path):
+    bundle = make_bundle(tmp_path / "b", seed=19)
+    src_cfg = make_cfg(tmp_path / "src", bundle, k_lines=2, total_steps=2)
+    train(src_cfg)
+    src = torch.load(Path(src_cfg.ckpt_dir) / "latest.pt", map_location="cpu", weights_only=True)
+
+    cfg = make_cfg(
+        tmp_path / "dst", bundle, k_lines=4, total_steps=2,
+        init_from=str(Path(src_cfg.ckpt_dir) / "latest.pt"),
+    )
+    assert train(cfg) == {"step": 2, "resumed_from": None}
+    out = torch.load(Path(cfg.ckpt_dir) / "latest.pt", map_location="cpu", weights_only=True)
+    assert out["model_config"] == {"preset": "tiny", "vocab": 64, "k_lines": 4, "slot_len": 6}
+    for key in ("encoder.pos", "denoiser.pos"):
+        assert tuple(out["model"][key].shape) == (4 * 6, src["model"][key].shape[1]), key
+
+
+def test_init_from_mismatched_slot_len_raises(tmp_path):
+    bundle = make_bundle(tmp_path / "b", seed=20)
+    src_cfg = make_cfg(tmp_path / "src", bundle, k_lines=2, total_steps=2)
+    train(src_cfg)
+    cfg = make_cfg(
+        tmp_path / "dst", bundle, slot_len=5, total_steps=2,
+        init_from=str(Path(src_cfg.ckpt_dir) / "latest.pt"),
+    )
+    with pytest.raises(ValueError, match="slot_len"):
+        train(cfg)
 
 
 def test_cli_main_returns_zero(tmp_path, capsys):
