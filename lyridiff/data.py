@@ -27,7 +27,8 @@ class SongWindowDataset(Dataset):
     Windows containing a line longer than S on either side are excluded (counted in n_excluded).
 
     stride=None enumerates every start line. stride=s (s >= 1) uses, per song of m lines, the starts
-    {0} | {j * s : j >= 1, j * s + K <= m}, so that a song is covered by windows s lines apart.
+    {0} | {j * s : j >= 1, j * s + K <= m} | {m - K if m > K}, deduplicated and sorted, so that the
+    song is covered by windows s lines apart and its last lines are in a window too.
     """
 
     def __init__(self, bundle: Bundle, canvas: CanvasConfig, stride: int | None = None):
@@ -61,6 +62,8 @@ class SongWindowDataset(Dataset):
                     continue
                 n_full = max(0, (m - K) // stride)  # multiples j * stride with j >= 1 and j * stride + K <= m
                 offsets = np.arange(0, n_full + 1, dtype=np.int64) * stride
+                if m > K:  # tail window, so the last lines of the song are covered too
+                    offsets = np.unique(np.append(offsets, m - K))
                 parts.append(a + offsets)
             starts = np.concatenate(parts) if parts else np.zeros(0, dtype=np.int64)
         ends = np.minimum(starts + canvas.k_lines, line_end[starts])
