@@ -141,12 +141,15 @@ def lined_songs(sizes, overlong=()):
 
 def ref_stride_windows(songs, k, s, stride):
     """Plain-Python reference for stride windows: (song index, start, end) in song-local lines,
-    plus the number of excluded windows."""
+    plus the number of excluded windows. Starts: {0} | {m * stride : m >= 1, m * stride + k <= n}
+    | {n - k} when n > k (the tail window), deduplicated and sorted."""
     windows, excluded = [], 0
     for j, (src, tgt) in enumerate(songs):
         n = len(src)
-        starts = [0] + [m * stride for m in range(1, n + 1) if m * stride + k <= n]
-        for start in starts:
+        start_set = {0} | {m * stride for m in range(1, n + 1) if m * stride + k <= n}
+        if n > k:
+            start_set.add(n - k)
+        for start in sorted(start_set):
             end = min(start + k, n)
             if any(len(x) > s for x in src[start:end] + tgt[start:end]):
                 excluded += 1
@@ -160,12 +163,33 @@ def test_song_window_stride_gives_expected_windows(tmp_path):
     bundle = build(tmp_path, songs)
     ds = SongWindowDataset(bundle, CANVAS8, stride=4)
     # global line ranges: song 0 = [0, 3), song 1 = [3, 13), song 2 = [13, 38)
-    # song 0: starts {0} -> [0, 3); song 1: starts {0} (4 + 8 > 10) -> [0, 8) of song 1;
-    # song 2: starts {0, 4, 8, 12, 16} -> five full windows of 8 lines.
-    expected = [(0, 3), (3, 11), (13, 21), (17, 25), (21, 29), (25, 33), (29, 37)]
-    assert len(ds) == len(expected) == 7
+    # song 0 (3 lines, not longer than K): starts {0} -> [0, 3).
+    # song 1 (10 lines): starts {0} and the tail 10 - 8 = 2 -> song-local [0, 8), [2, 10).
+    # song 2 (25 lines): starts {0, 4, 8, 12, 16} and the tail 25 - 8 = 17 -> six full windows.
+    expected = [
+        (0, 3),
+        (3, 11), (5, 13),
+        (13, 21), (17, 25), (21, 29), (25, 33), (29, 37), (30, 38),
+    ]
+    assert len(ds) == len(expected) == 9
     assert ds.n_excluded == 0
     assert [(int(s), int(e)) for s, e in zip(ds._starts, ds._ends)] == expected
+
+
+def test_song_window_stride_tail_start_not_a_multiple(tmp_path):
+    # n = 10, K = 8, s = 4: the stride starts are {0}; the tail start 10 - 8 = 2 is added.
+    bundle = build(tmp_path, lined_songs([10]))
+    ds = SongWindowDataset(bundle, CANVAS8, stride=4)
+    assert [(int(s), int(e)) for s, e in zip(ds._starts, ds._ends)] == [(0, 8), (2, 10)]
+    assert ds.n_excluded == 0
+
+
+def test_song_window_stride_tail_start_already_a_multiple(tmp_path):
+    # n = 12, K = 8, s = 4: the stride starts are {0, 4}; the tail start 12 - 8 = 4 is a duplicate.
+    bundle = build(tmp_path, lined_songs([12]))
+    ds = SongWindowDataset(bundle, CANVAS8, stride=4)
+    assert [(int(s), int(e)) for s, e in zip(ds._starts, ds._ends)] == [(0, 8), (4, 12)]
+    assert ds.n_excluded == 0
 
 
 def test_song_window_stride_matches_reference(tmp_path):
@@ -185,8 +209,9 @@ def test_song_window_stride_excludes_exactly_windows_with_overlong_line(tmp_path
     songs = lined_songs([25], overlong={17})  # global line 17 is song-local line 17
     bundle = build(tmp_path, songs)
     ds = SongWindowDataset(bundle, CANVAS8, stride=4)
-    # stride windows start at 0, 4, 8, 12, 16; only starts 12 ([12, 20)) and 16 ([16, 24)) contain line 17
-    assert ds.n_excluded == 2
+    # starts are 0, 4, 8, 12, 16 and the tail 17; starts 12 ([12, 20)), 16 ([16, 24)) and 17 ([17, 25))
+    # contain line 17
+    assert ds.n_excluded == 3
     assert len(ds) == 3
     assert [(int(s), int(e)) for s, e in zip(ds._starts, ds._ends)] == [(0, 8), (4, 12), (8, 16)]
 
