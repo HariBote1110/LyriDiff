@@ -172,6 +172,49 @@ def test_training_batch_shapes_masking_and_determinism(tmp_path):
         assert torch.equal(out[key], again[key]), f"{key} differs for the same (seed, step)"
 
 
+def test_training_batch_p_no_context_one_never_gives_context(tmp_path):
+    bundle = make_bundle(tmp_path / "b", seed=16)
+    batch = first_batch(bundle)
+    k = torch.arange(CANVAS.k_lines)[None, :]
+    for seed in range(5):
+        out = training_batch(batch, CANVAS, step_generator(seed, 0), p_no_context=1.0)
+        expected = (k < batch["n_lines"][:, None]).repeat_interleave(CANVAS.slot_len, dim=1)
+        assert torch.equal(out["target_pos"], expected), "every real line must be a target line"
+
+
+def test_training_batch_p_no_context_zero_always_gives_context(tmp_path):
+    bundle = make_bundle(tmp_path / "b", seed=17)
+    batch = first_batch(bundle)
+    S = CANVAS.slot_len
+    multi = batch["n_lines"] >= 2
+    assert bool(multi.any())
+    for seed in range(5):
+        out = training_batch(batch, CANVAS, step_generator(seed, 0), p_no_context=0.0)
+        assert not bool(out["target_pos"][multi, :S].any()), "line 0 must be context when n >= 2"
+
+
+def test_window_stride_and_p_no_context_cli_flags_and_defaults():
+    from lyridiff.cli.train import _parser
+
+    assert TrainConfig(ckpt_dir="c", train_bundle="b", total_steps=1).window_stride == 0
+    assert TrainConfig(ckpt_dir="c", train_bundle="b", total_steps=1).p_no_context == 0.5
+    args = _parser().parse_args([
+        "--ckpt-dir", "c", "--train-bundle", "b", "--total-steps", "1",
+        "--window-stride", "16", "--p-no-context", "0.8",
+    ])
+    assert args.window_stride == 16 and isinstance(args.window_stride, int)
+    assert args.p_no_context == 0.8 and isinstance(args.p_no_context, float)
+
+
+def test_window_stride_reaches_song_dataset(tmp_path):
+    bundle = make_bundle(tmp_path / "b", seed=18, min_lines=6, max_lines=9)
+    cfg = make_cfg(tmp_path / "ckpt", bundle, window_stride=2)
+    ds = train_mod._build_train_dataset(cfg, CANVAS)
+    assert len(ds) == len(SongWindowDataset(Bundle(bundle), CANVAS, stride=2))
+    plain = make_cfg(tmp_path / "ckpt2", bundle)
+    assert len(train_mod._build_train_dataset(plain, CANVAS)) == len(SongWindowDataset(Bundle(bundle), CANVAS))
+
+
 # train ---------------------------------------------------------------------------------------
 
 
