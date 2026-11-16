@@ -135,6 +135,39 @@ def build_model(cfg: TrainConfig) -> LyriDiffModel:
     return LyriDiffModel(preset(cfg.preset, vocab=cfg.vocab, canvas=canvas))
 
 
+POSITION_KEYS = ("encoder.pos", "denoiser.pos")
+
+
+def expand_positions(state: dict, old_k: int, new_k: int, slot_len: int, seed: int) -> dict:
+    """Return a copy of `state` with the position embeddings widened from old_k to new_k lines (model-spec 10.3).
+
+    Row k * slot_len + j becomes old[(k % old_k) * slot_len + j] + e[k]. e[k] is zero for k < old_k and,
+    for k >= old_k, one N(0, 0.02^2) vector shared by the slot_len positions of line k. The vectors come
+    from one generator seeded with `seed`, so the same seed gives the same values for every key.
+    Other entries are copied by reference; `state` is not mutated.
+    """
+    if new_k < old_k:
+        raise ValueError(f"cannot shrink k_lines from {old_k} to {new_k}")
+    out = dict(state)
+    if new_k == old_k:
+        return out
+    d = state[POSITION_KEYS[0]].shape[1]
+    g = torch.Generator().manual_seed(seed)
+    e = torch.randn(new_k, d, generator=g, dtype=torch.float32) * 0.02
+    e[:old_k] = 0.0
+    k_of_row = torch.arange(new_k * slot_len) // slot_len
+    src_rows = (k_of_row % old_k) * slot_len + torch.arange(new_k * slot_len) % slot_len
+    fresh = (k_of_row >= old_k)[:, None]
+    for key in POSITION_KEYS:
+        old = state[key]
+        if old.shape[0] != old_k * slot_len:
+            raise ValueError(f"{key} has {old.shape[0]} rows, expected {old_k * slot_len}")
+        gathered = old.index_select(0, src_rows.to(old.device))
+        shift = e.repeat_interleave(slot_len, dim=0).to(device=old.device, dtype=old.dtype)
+        out[key] = torch.where(fresh.to(old.device), gathered + shift, gathered)
+    return out
+
+
 def _build_dataset(mode: str, bundle_path: str, canvas: CanvasConfig, seed: int, stride: int | None = None):
     if mode == "songs":
         return SongWindowDataset(Bundle(bundle_path), canvas, stride=stride)
@@ -324,6 +357,16 @@ def _run(cfg: TrainConfig, ckpt_dir: Path) -> dict:
         resumed_from = start
     elif cfg.init_from:
         ck = torch.load(cfg.init_from, map_location=device, weights_only=True)
+        mc = ck.get("model_config")
+        if mc is not None:
+            if int(mc["slot_len"]) != cfg.slot_len:
+                raise ValueError(
+                    f"init_from slot_len {mc['slot_len']} differs from slot_len {cfg.slot_len}"
+                )
+            old_k = int(mc["k_lines"])
+            if old_k != cfg.k_lines:
+                ck["model"] = expand_positions(ck["model"], old_k, cfg.k_lines, cfg.slot_len, cfg.seed)
+                ck["ema"] = expand_positions(ck["ema"], old_k, cfg.k_lines, cfg.slot_len, cfg.seed)
         model.load_state_dict(ck["model"])
         ema = ck["ema"]
 
