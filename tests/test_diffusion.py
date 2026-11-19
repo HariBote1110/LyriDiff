@@ -8,6 +8,7 @@ import torch
 from lyridiff.config import MASK_ID, PAD_ID, CanvasConfig
 from lyridiff.diffusion import (
     corrupt,
+    corrupt_context,
     line_positions,
     masked_loss_sums,
     mdlm_loss,
@@ -15,6 +16,7 @@ from lyridiff.diffusion import (
     remaining_masks,
     sample,
     sample_context,
+    sample_line_t,
     sample_t,
 )
 
@@ -588,3 +590,132 @@ def test_mdlm_loss_masked_gradient_matches_full_path():
     assert bool((part_logits.grad[~masked] == 0).all())
     assert bool((part_logits.grad[..., MASK_ID] == 0).all())
     assert bool((part_logits.grad[masked] != 0).any())
+
+
+# ------------------------------------------------- context recipe (model-spec 11.4)
+
+
+def _reference_sample_context_v2(n_lines, generator, p_none):
+    """The original two-draw implementation, kept here as the regression reference."""
+    B = n_lines.shape[0]
+    device = n_lines.device
+    u = torch.rand(B, generator=generator).to(device)
+    r = torch.rand(B, generator=generator).to(device)
+    n = n_lines.to(torch.long)
+    choices = (n - 1).clamp(min=0)
+    c = 1 + torch.floor(r * choices.to(r.dtype)).long()
+    c = torch.minimum(c, torch.clamp(n - 1, min=1))
+    c = torch.where(choices > 0, c, torch.zeros_like(c))
+    return torch.where(u < p_none, torch.zeros_like(c), c)
+
+
+def test_sample_context_defaults_match_v2_reference():
+    n = torch.tensor([1, 2, 5, 8, 64] * 40)
+    for seed in range(5):
+        expected = _reference_sample_context_v2(n, _gen(seed), 0.5)
+        assert torch.equal(expected, sample_context(n, _gen(seed)))
+
+
+def test_sample_context_fixed_lines():
+    n = torch.full((2000,), 64, dtype=torch.long)
+    c = sample_context(n, _gen(0), p_none=0.0, p_fixed=1.0, fixed_lines=16)
+    assert bool((c == 16).all())
+    n10 = torch.full((500,), 10, dtype=torch.long)
+    c10 = sample_context(n10, _gen(0), p_none=0.0, p_fixed=1.0, fixed_lines=16)
+    assert bool((c10 == 9).all()), "the fixed count clamps to n_lines - 1"
+    n1 = torch.ones(50, dtype=torch.long)
+    assert torch.equal(
+        sample_context(n1, _gen(0), p_none=0.0, p_fixed=1.0), torch.zeros_like(n1)
+    )
+
+
+def test_sample_context_fixed_fraction():
+    n = torch.full((6000,), 64, dtype=torch.long)
+    c = sample_context(n, _gen(1), p_none=0.0, p_fixed=0.5, fixed_lines=16)
+    frac_fixed = float((c == 16).float().mean())
+    assert abs(frac_fixed - 0.5) < 0.03
+    rest = c[c != 16]
+    assert int(rest.min()) >= 1 and int(rest.max()) <= 63
+
+
+def test_corrupt_per_position_t():
+    g = _gen(5)
+    tgt = torch.randint(6, V, (3, L), generator=g)
+    target = torch.ones(3, L, dtype=torch.bool)
+    noisy, masked = corrupt(tgt, target, torch.zeros(3, L), _gen(0))
+    assert not bool(masked.any()) and torch.equal(noisy, tgt)
+    noisy, masked = corrupt(tgt, target, torch.ones(3, L), _gen(0))
+    assert bool(masked.all()) and bool((noisy == MASK_ID).all())
+    t_pos = torch.zeros(3, L)
+    t_pos[:, : L // 2] = 1.0
+    noisy, masked = corrupt(tgt, target, t_pos, _gen(0))
+    assert bool(masked[:, : L // 2].all()) and not bool(masked[:, L // 2 :].any())
+    assert torch.equal(noisy[:, L // 2 :], tgt[:, L // 2 :])
+
+
+def test_mdlm_loss_masked_per_position_t_matches_broadcast():
+    g = _gen(7)
+    B = 3
+    logits = torch.randn(B, L, V, generator=g)
+    tgt = torch.randint(0, V, (B, L), generator=g)
+    target = _random_target_pos(g, B)
+    masked = target & (torch.rand(B, L, generator=g) < 0.5)
+    assert bool(masked.any())
+    t = torch.rand(B, generator=g) + 0.05
+    a = mdlm_loss_masked(logits[masked], tgt, masked, target, t)
+    t_pos = t[:, None].expand(B, L).contiguous()
+    b = mdlm_loss_masked(logits[masked], tgt, masked, target, t_pos)
+    assert float(a["loss"]) == pytest.approx(float(b["loss"]))
+    assert float(a["ce"]) == pytest.approx(float(b["ce"]))
+    assert a["n_masked"] == b["n_masked"]
+
+
+def test_sample_line_t_levels_and_fractions():
+    n_lines = torch.full((2000,), CANVAS.k_lines, dtype=torch.long)
+    n_ctx = torch.zeros(2000, dtype=torch.long)
+    t = torch.full((2000,), 0.42)
+    out = sample_line_t(n_lines, n_ctx, CANVAS, t, _gen(0), prob=1.0, p_clean=0.15, p_full=0.15)
+    assert out.shape == (2000, L)
+    again = sample_line_t(n_lines, n_ctx, CANVAS, t, _gen(0), prob=1.0, p_clean=0.15, p_full=0.15)
+    assert torch.equal(out, again), "same seed must give the same levels"
+    by_line = out.reshape(2000, CANVAS.k_lines, S)
+    assert bool((by_line == by_line[:, :, :1]).all()), "levels are constant within a line"
+    line_levels = by_line[:, :, 0].reshape(-1)
+    frac_clean = float((line_levels == 0).float().mean())
+    frac_full = float((line_levels == 1).float().mean())
+    assert abs(frac_clean - 0.15) < 0.02
+    assert abs(frac_full - 0.15) < 0.02
+
+
+def test_sample_line_t_keeps_scalar_outside_target_lines():
+    n_lines = torch.tensor([4, 3, 1, 2])
+    n_ctx = torch.tensor([1, 0, 0, 2])
+    t = torch.tensor([0.3, 0.6, 0.9, 0.45])
+    out = sample_line_t(n_lines, n_ctx, CANVAS, t, _gen(0), prob=0.0, p_clean=0.15, p_full=0.15)
+    assert torch.equal(out, t[:, None].expand(4, L))
+    out = sample_line_t(n_lines, n_ctx, CANVAS, t, _gen(0), prob=1.0, p_clean=0.15, p_full=0.15)
+    ctx_pos, _ = line_positions(n_lines, n_ctx, CANVAS)
+    real = torch.zeros(4, L, dtype=torch.bool)
+    for b in range(4):
+        real[b, : int(n_lines[b]) * S] = True
+    outside = ctx_pos | ~real
+    assert torch.equal(out[outside], t[:, None].expand(4, L)[outside])
+
+
+def test_corrupt_context_only_touches_context_non_pad():
+    g = _gen(3)
+    tgt = torch.randint(6, 32000, (64, L), generator=g)
+    tgt[0, :3] = PAD_ID
+    ctx = torch.zeros(64, L, dtype=torch.bool)
+    ctx[:, : 2 * S] = True  # the first two lines are context
+    out = corrupt_context(tgt, ctx, 1.0, _gen(0))
+    assert torch.equal(out[~ctx], tgt[~ctx])
+    assert torch.equal(out[tgt == PAD_ID], tgt[tgt == PAD_ID])
+    region = ctx & (tgt != PAD_ID)
+    changed = out[region] != tgt[region]
+    assert float(changed.float().mean()) > 0.99
+    assert bool((out[region] >= 6).all()), "replacements are non-special tokens"
+    again = corrupt_context(tgt, ctx, 1.0, _gen(0))
+    assert torch.equal(out, again)
+    untouched = corrupt_context(tgt, ctx, 0.0, _gen(0))
+    assert torch.equal(untouched, tgt)

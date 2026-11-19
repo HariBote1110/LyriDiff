@@ -9,7 +9,7 @@ from collections.abc import Callable
 import torch
 import torch.nn.functional as F
 
-from lyridiff.config import MASK_ID, PAD_ID, CanvasConfig
+from lyridiff.config import MASK_ID, PAD_ID, VOCAB_SIZE, CanvasConfig
 
 # Large negative logit for MASK_ID. Losses and sampling upcast to float32 first, where this fits.
 _MASK_LOGIT = -1e9
@@ -39,8 +39,20 @@ def line_positions(
     return ctx_line.repeat_interleave(S, dim=1), tgt_line.repeat_interleave(S, dim=1)
 
 
-def sample_context(n_lines: torch.Tensor, generator: torch.Generator, p_none: float = 0.5) -> torch.Tensor:
-    """Per item, the number of clean context lines: 0 with probability p_none, else uniform in [1, n_lines - 1]."""
+def sample_context(
+    n_lines: torch.Tensor,
+    generator: torch.Generator,
+    p_none: float = 0.5,
+    p_fixed: float = 0.0,
+    fixed_lines: int = 16,
+) -> torch.Tensor:
+    """Per item, the number of clean context lines.
+
+    0 with probability p_none. Otherwise uniform in [1, n_lines - 1], except that with
+    probability p_fixed the count is fixed_lines clamped to [1, n_lines - 1] — the
+    operating point of sliding-window inference (model-spec 11.4). With p_fixed = 0 no
+    extra numbers are drawn, so the generator stream matches the original version.
+    """
     B = n_lines.shape[0]
     device = n_lines.device
     u = torch.rand(B, generator=generator).to(device)
@@ -50,7 +62,13 @@ def sample_context(n_lines: torch.Tensor, generator: torch.Generator, p_none: fl
     c = 1 + torch.floor(r * choices.to(r.dtype)).long()
     c = torch.minimum(c, torch.clamp(n - 1, min=1))
     c = torch.where(choices > 0, c, torch.zeros_like(c))
-    return torch.where(u < p_none, torch.zeros_like(c), c)
+    c = torch.where(u < p_none, torch.zeros_like(c), c)
+    if p_fixed > 0:
+        f = torch.rand(B, generator=generator).to(device)
+        fixed = torch.clamp(torch.minimum(n - 1, torch.full_like(n, fixed_lines)), min=1)
+        use_fixed = (u >= p_none) & (f < p_fixed) & (choices > 0)
+        c = torch.where(use_fixed, fixed, c)
+    return c
 
 
 def sample_t(batch: int, generator: torch.Generator, t_min: float = 1e-3) -> torch.Tensor:
@@ -64,13 +82,17 @@ def sample_t(batch: int, generator: torch.Generator, t_min: float = 1e-3) -> tor
 def corrupt(
     tgt: torch.Tensor, target_pos: torch.Tensor, t: torch.Tensor, generator: torch.Generator
 ) -> tuple[torch.Tensor, torch.Tensor]:
-    """Replace each target position by MASK_ID independently with probability t[b].
+    """Replace each target position by MASK_ID independently with probability t.
 
+    t is either (B,) — one level per item — or (B, L) — one level per position.
     Returns (noisy, masked). Positions outside target_pos are never changed.
     """
     B, Lc = tgt.shape
     u = torch.rand(B, Lc, generator=generator).to(tgt.device)
-    masked = (u < t.to(tgt.device)[:, None]) & target_pos
+    levels = t.to(tgt.device)
+    if levels.dim() == 1:
+        levels = levels[:, None]
+    masked = (u < levels) & target_pos
     noisy = torch.where(masked, torch.full_like(tgt, MASK_ID), tgt)
     return noisy, masked
 
@@ -96,7 +118,7 @@ def mdlm_loss_masked(
     """Masked-diffusion ELBO-style loss from the logits of the masked positions only.
 
     logits_masked is (N, V) with N = masked.sum(), rows in masked.nonzero() order (row-major).
-    Cross-entropy over masked positions, weighted by 1 / t[b], summed and divided by the number of
+    Cross-entropy over masked positions, weighted by 1 / t of its position (t is (B,) per item or (B, L) per position), summed and divided by the number of
     target positions in the whole batch (at least 1). Also returns unweighted CE and accuracy over
     masked positions, both detached (0 if nothing is masked), and the masked count.
 
@@ -115,7 +137,8 @@ def mdlm_loss_masked(
 
     rows = masked.nonzero(as_tuple=True)[0].to(lg.device)
     tgt_m = tgt[masked].to(lg.device)
-    t_m = t.to(device=lg.device, dtype=lg.dtype)[rows]
+    t_all = t.to(device=lg.device, dtype=lg.dtype)
+    t_m = t_all[masked.to(lg.device)] if t_all.dim() == 2 else t_all[rows]
     ce = F.cross_entropy(lg, tgt_m, reduction="none")  # (N,)
     loss = (ce / t_m).sum() / denom
 
@@ -192,3 +215,62 @@ def sample(
             chosen = masked_pos[order[:n_commit]]
             x[b, chosen] = pred[b, chosen]
     return x
+
+
+def sample_line_t(
+    n_lines: torch.Tensor,
+    n_ctx: torch.Tensor,
+    canvas: CanvasConfig,
+    t: torch.Tensor,
+    generator: torch.Generator,
+    prob: float,
+    p_clean: float,
+    p_full: float,
+) -> torch.Tensor:
+    """Per-position noise levels (B, K * S) with per-line draws for some items (model-spec 11.4).
+
+    Each item uses per-line levels with probability prob. For such an item, every target
+    line (n_ctx <= k < n_lines) independently gets level 0 with probability p_clean
+    (a clean line: never masked, no loss), level 1 with probability p_full, and a
+    uniform level in (0, 1) otherwise. Context lines, empty slots and the remaining
+    items keep the item's scalar t at every position.
+    """
+    B = n_lines.shape[0]
+    device = n_lines.device
+    K, S = canvas.k_lines, canvas.slot_len
+    use = (torch.rand(B, generator=generator).to(device) < prob)[:, None]  # (B, 1)
+    kind = torch.rand(B, K, generator=generator).to(device)
+    val = torch.rand(B, K, generator=generator).to(device)
+    k = torch.arange(K, device=device)[None, :]
+    n = n_lines.reshape(-1, 1).to(device)
+    c = n_ctx.reshape(-1, 1).to(device)
+    target_line = (k >= c) & (k < n)
+    drawn = torch.where(
+        kind < p_clean,
+        torch.zeros_like(val),
+        torch.where(kind < p_clean + p_full, torch.ones_like(val), val),
+    )
+    base = t.to(device).reshape(-1, 1).expand(B, K)
+    line_t = torch.where(use & target_line, drawn, base)
+    return line_t.repeat_interleave(S, dim=1)
+
+
+def corrupt_context(
+    tgt: torch.Tensor,
+    context_pos: torch.Tensor,
+    rate: float,
+    generator: torch.Generator,
+    vocab: int = VOCAB_SIZE,
+) -> torch.Tensor:
+    """Return a copy of tgt with context tokens replaced by random vocabulary tokens.
+
+    Each non-PAD token at a context position is replaced with probability rate by a
+    token drawn uniformly from the non-special vocabulary (ids >= 6). This stands in
+    for the model's own imperfect output, which is what inference actually feeds back
+    as context (model-spec 11.4). Positions outside context_pos and PAD tokens are
+    never changed; the input tensor is not mutated.
+    """
+    u = torch.rand(tgt.shape, generator=generator).to(tgt.device)
+    repl = torch.randint(6, vocab, tgt.shape, generator=generator).to(tgt.device)
+    hit = context_pos & (tgt != PAD_ID) & (u < rate)
+    return torch.where(hit, repl, tgt)

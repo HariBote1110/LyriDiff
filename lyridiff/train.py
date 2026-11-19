@@ -18,14 +18,16 @@ import torch
 import torch.nn as nn
 from torch.utils.data import DataLoader
 
-from lyridiff.config import CanvasConfig, preset
+from lyridiff.config import VOCAB_SIZE, CanvasConfig, preset
 from lyridiff.data import MixedDataset, PairPackDataset, SongWindowDataset, collate
 from lyridiff.diffusion import (
     corrupt,
+    corrupt_context,
     line_positions,
     masked_loss_sums,
     mdlm_loss_masked,
     sample_context,
+    sample_line_t,
     sample_t,
 )
 from lyridiff.model import LyriDiffModel
@@ -63,6 +65,12 @@ class TrainConfig:
     seed: int = 0
     window_stride: int = 0  # 0 = every start line (v1); > 0 = SongWindowDataset stride (songs mode only)
     p_no_context: float = 0.5  # probability that a training example has no context lines
+    ctx_fixed_prob: float = 0.0  # with this probability a drawn context has ctx_fixed_lines lines
+    ctx_fixed_lines: int = 16
+    ctx_corrupt_rate: float = 0.0  # per-token replacement probability for context target tokens
+    line_t_prob: float = 0.0  # probability that an example uses per-line noise levels
+    line_t_clean_prob: float = 0.15  # per target line under per-line noise: probability of level 0
+    line_t_full_prob: float = 0.15  # per target line under per-line noise: probability of level 1
     num_workers: int = 0
     device: str = "auto"
 
@@ -102,21 +110,56 @@ def step_generator(seed: int, step: int) -> torch.Generator:
 
 
 def training_batch(
-    batch: dict, canvas: CanvasConfig, generator: torch.Generator, p_no_context: float = 0.5
+    batch: dict,
+    canvas: CanvasConfig,
+    generator: torch.Generator,
+    p_no_context: float = 0.5,
+    *,
+    ctx_fixed_prob: float = 0.0,
+    ctx_fixed_lines: int = 16,
+    ctx_corrupt_rate: float = 0.0,
+    line_t_prob: float = 0.0,
+    line_t_clean_prob: float = 0.15,
+    line_t_full_prob: float = 0.15,
+    vocab_size: int = VOCAB_SIZE,
 ) -> dict:
-    """Draw context lines, positions and noise levels, then corrupt the target (model-spec 5.1)."""
+    """Draw context lines, positions and noise levels, then corrupt the target (model-spec 5.1).
+
+    The context recipe of model-spec 11.4 is off by default; with every option at its
+    default, the draws from `generator` — and therefore the returned batch — are
+    exactly those of the v2 recipe. Draws happen in a fixed order: context count,
+    scalar noise level, per-line noise levels, context corruption, corruption.
+    Context corruption changes only the input the model sees; the returned "tgt"
+    (the loss target) is always the original batch target. The returned "t" is (B,)
+    normally and (B, K * S) per-position levels when line_t_prob > 0. Lines drawn
+    at level 0 under per-line noise are clean: they leave target_pos and are never
+    masked.
+    """
     n_lines = batch["n_lines"]
-    n_ctx = sample_context(n_lines, generator, p_none=p_no_context)
-    _, target_pos = line_positions(n_lines, n_ctx, canvas)
+    n_ctx = sample_context(
+        n_lines, generator, p_none=p_no_context, p_fixed=ctx_fixed_prob, fixed_lines=ctx_fixed_lines
+    )
+    context_pos, target_pos = line_positions(n_lines, n_ctx, canvas)
     t = sample_t(int(n_lines.shape[0]), generator)
-    noisy, masked = corrupt(batch["tgt"], target_pos, t, generator)
+    t_out: torch.Tensor = t
+    if line_t_prob > 0:
+        t_pos = sample_line_t(
+            n_lines, n_ctx, canvas, t, generator,
+            line_t_prob, line_t_clean_prob, line_t_full_prob,
+        )
+        target_pos = target_pos & (t_pos > 0)
+        t_out = t_pos
+    tgt_in = batch["tgt"]
+    if ctx_corrupt_rate > 0:
+        tgt_in = corrupt_context(tgt_in, context_pos, ctx_corrupt_rate, generator, vocab=vocab_size)
+    noisy, masked = corrupt(tgt_in, target_pos, t_out, generator)
     return {
         "src": batch["src"],
         "tgt": batch["tgt"],
         "noisy": noisy,
         "masked": masked,
         "target_pos": target_pos,
-        "t": t,
+        "t": t_out,
     }
 
 
@@ -388,7 +431,14 @@ def _run(cfg: TrainConfig, ckpt_dir: Path) -> dict:
         for group in optimiser.param_groups:
             group["lr"] = lr
 
-        mb = training_batch(batch, canvas, step_generator(cfg.seed, step), p_no_context=cfg.p_no_context)
+        mb = training_batch(
+            batch, canvas, step_generator(cfg.seed, step),
+            p_no_context=cfg.p_no_context,
+            ctx_fixed_prob=cfg.ctx_fixed_prob, ctx_fixed_lines=cfg.ctx_fixed_lines,
+            ctx_corrupt_rate=cfg.ctx_corrupt_rate,
+            line_t_prob=cfg.line_t_prob, line_t_clean_prob=cfg.line_t_clean_prob,
+            line_t_full_prob=cfg.line_t_full_prob, vocab_size=cfg.vocab,
+        )
         mb = {k: v.to(device) for k, v in mb.items()}
         with _autocast(device):
             h = model.forward_hidden(mb["src"], mb["noisy"])

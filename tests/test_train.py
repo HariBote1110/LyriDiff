@@ -568,3 +568,102 @@ def test_step_without_masked_positions_runs(tmp_path, monkeypatch):
     cfg = make_cfg(tmp_path / "ckpt", bundle, total_steps=2)
     assert train(cfg) == {"step": 2, "resumed_from": None}
     assert all(math.isfinite(rec["loss"]) for rec in read_log(Path(cfg.ckpt_dir)))
+
+
+# ------------------------------------------------- context recipe (model-spec 11.4)
+
+
+def test_training_batch_defaults_reproduce_v2_masks():
+    """Golden values captured from the v2 implementation on 2026-11-19.
+
+    With every context-recipe option at its default, the draws — and therefore the
+    masks — must stay exactly what the v2 recipe produced.
+    """
+    canvas = CanvasConfig(k_lines=8, slot_len=32)
+    g = torch.Generator().manual_seed(123)
+    tgt = torch.randint(6, 32000, (4, canvas.length), generator=g)
+    src = torch.randint(6, 32000, (4, canvas.length), generator=g)
+    batch = {"src": src, "tgt": tgt, "n_lines": torch.tensor([3, 5, 2, 8])}
+    cases = [
+        (1, 0, [0.317882, 0.567632, 0.817382, 0.068132], 256, 113, 14369603),
+        (3, 9, [0.812351, 0.063101, 0.312851, 0.562601], 384, 193, 13263830),
+    ]
+    for seed, step, t_expected, n_target, n_masked, noisy_sum in cases:
+        out = training_batch(batch, canvas, step_generator(seed, step), p_no_context=0.5)
+        assert out["t"].shape == (4,)
+        assert [round(float(x), 6) for x in out["t"]] == t_expected
+        assert int(out["target_pos"].sum()) == n_target
+        assert int(out["masked"].sum()) == n_masked
+        assert int(out["noisy"].sum()) == noisy_sum
+
+
+def test_training_batch_context_recipe_determinism_and_invariants(tmp_path):
+    bundle = make_bundle(tmp_path / "b", seed=21)
+    batch = first_batch(bundle)
+    kw = dict(
+        p_no_context=0.2, ctx_fixed_prob=0.5, ctx_fixed_lines=2, line_t_prob=1.0,
+    )
+    out = training_batch(batch, CANVAS, step_generator(0, 3), **kw)
+    again = training_batch(batch, CANVAS, step_generator(0, 3), **kw)
+    for key in out:
+        assert torch.equal(out[key], again[key]), f"{key} differs for the same (seed, step)"
+    assert out["t"].shape == batch["tgt"].shape, "per-line noise returns per-position levels"
+    assert not bool((out["masked"] & ~out["target_pos"]).any())
+    assert not bool((out["masked"] & (out["t"] == 0)).any()), "clean lines are never masked"
+    tgt, noisy, masked = out["tgt"], out["noisy"], out["masked"]
+    assert torch.equal(noisy[~masked], tgt[~masked])
+    assert bool((noisy[masked] == MASK_ID).all())
+
+
+def test_training_batch_context_corruption_reaches_input_not_targets():
+    canvas = CanvasConfig(k_lines=8, slot_len=32)
+    g = torch.Generator().manual_seed(99)
+    tgt = torch.randint(6, 32000, (4, canvas.length), generator=g)
+    src = torch.randint(6, 32000, (4, canvas.length), generator=g)
+    batch = {"src": src, "tgt": tgt, "n_lines": torch.tensor([8, 8, 8, 8])}
+    out = training_batch(
+        batch, canvas, step_generator(0, 0), p_no_context=0.0, ctx_corrupt_rate=1.0
+    )
+    assert torch.equal(out["tgt"], tgt), "loss targets are never corrupted"
+    changed_unmasked = (out["noisy"] != tgt) & ~out["masked"]
+    assert bool(changed_unmasked.any()), "corrupted context must reach the model's input"
+    assert bool((out["noisy"][out["masked"]] == MASK_ID).all())
+
+
+def test_context_recipe_cli_flags_and_defaults():
+    from lyridiff.cli.train import _parser
+
+    cfg = TrainConfig(ckpt_dir="c", train_bundle="b", total_steps=1)
+    assert cfg.ctx_fixed_prob == 0.0 and cfg.ctx_fixed_lines == 16
+    assert cfg.ctx_corrupt_rate == 0.0 and cfg.line_t_prob == 0.0
+    assert cfg.line_t_clean_prob == 0.15 and cfg.line_t_full_prob == 0.15
+    args = _parser().parse_args([
+        "--ckpt-dir", "c", "--train-bundle", "b", "--total-steps", "1",
+        "--ctx-fixed-prob", "0.5", "--ctx-corrupt-rate", "0.1", "--line-t-prob", "0.5",
+    ])
+    assert args.ctx_fixed_prob == 0.5 and isinstance(args.ctx_fixed_prob, float)
+    assert args.ctx_corrupt_rate == 0.1 and args.line_t_prob == 0.5
+
+
+def test_resume_with_context_recipe_is_bitwise_equivalent(tmp_path):
+    bundle = make_bundle(tmp_path / "b", seed=22)
+    kw = dict(
+        warmup_steps=100, lr=3e-3, ckpt_every=3,
+        p_no_context=0.2, ctx_fixed_prob=0.5, ctx_fixed_lines=2,
+        ctx_corrupt_rate=0.1, line_t_prob=0.5,
+    )
+    straight = make_cfg(tmp_path / "a", bundle, total_steps=6, **kw)
+    train(straight)
+
+    part = make_cfg(tmp_path / "b_run", bundle, total_steps=3, **kw)
+    train(part)
+    os.remove(Path(part.ckpt_dir) / "DONE")
+    resumed = make_cfg(tmp_path / "b_run", bundle, total_steps=6, **kw)
+    result = train(resumed)
+    assert result == {"step": 6, "resumed_from": 3}
+
+    a = torch.load(Path(straight.ckpt_dir) / "latest.pt", map_location="cpu", weights_only=True)
+    b = torch.load(Path(resumed.ckpt_dir) / "latest.pt", map_location="cpu", weights_only=True)
+    for section in ("model", "ema"):
+        for key in a[section]:
+            assert torch.equal(a[section][key], b[section][key]), f"{section}/{key} differs"
