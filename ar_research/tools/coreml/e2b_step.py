@@ -38,6 +38,32 @@ def _rotate_half(x):
     return torch.cat((-x2, x1), dim=-1)
 
 
+class SafeRMSNorm(nn.Module):
+    """Gemma4RMSNorm rewritten so that fp16 cannot overflow.
+
+    The HF norm computes x * (mean(x^2) + eps)^-1/2 * weight. Squaring a BOS-token residual of a few hundred
+    overflows fp16 (65504), and the converted Core ML graph then yields NaN. Dividing by the per-token max
+    first keeps every square at most 1. The result is the same value: with s = max|x| and xs = x / s,
+    x * (mean(x^2) + eps)^-1/2 = xs * (mean(xs^2) + eps / s^2)^-1/2.
+    """
+
+    def __init__(self, norm):
+        super().__init__()
+        self.eps = float(norm.eps)
+        self.with_scale = bool(norm.with_scale)
+        if self.with_scale:
+            self.weight = norm.weight  # shared Parameter, not a copy
+
+    def forward(self, x):
+        s = x.abs().amax(dim=-1, keepdim=True).clamp(min=1e-4)
+        xs = x / s
+        mean_sq = xs.pow(2).mean(-1, keepdim=True) + self.eps / (s * s)
+        out = xs * torch.pow(mean_sq, -0.5)
+        if self.with_scale:
+            out = out * self.weight
+        return out
+
+
 def _rope(x, cos, sin):
     # x [1, T, heads, D]; cos/sin [1, T, D]. Same arithmetic as transformers' apply_rotary_pos_emb(unsqueeze_dim=2).
     return x * cos.unsqueeze(2) + _rotate_half(x) * sin.unsqueeze(2)
@@ -64,22 +90,22 @@ class _Layer(nn.Module):
         self.slot = slot  # cache slot written by this layer (-1 if it does not write)
         self.read_slot = read_slot  # cache slot attended over
         self.head_dim = attn.head_dim
-        self.input_layernorm = hf_layer.input_layernorm
-        self.post_attention_layernorm = hf_layer.post_attention_layernorm
-        self.pre_feedforward_layernorm = hf_layer.pre_feedforward_layernorm
-        self.post_feedforward_layernorm = hf_layer.post_feedforward_layernorm
+        self.input_layernorm = SafeRMSNorm(hf_layer.input_layernorm)
+        self.post_attention_layernorm = SafeRMSNorm(hf_layer.post_attention_layernorm)
+        self.pre_feedforward_layernorm = SafeRMSNorm(hf_layer.pre_feedforward_layernorm)
+        self.post_feedforward_layernorm = SafeRMSNorm(hf_layer.post_feedforward_layernorm)
         self.mlp = hf_layer.mlp
         self.q_proj = attn.q_proj
-        self.q_norm = attn.q_norm
+        self.q_norm = SafeRMSNorm(attn.q_norm)
         self.o_proj = attn.o_proj
         if producer:
             self.k_proj = attn.k_proj
             self.v_proj = attn.v_proj
-            self.k_norm = attn.k_norm
-            self.v_norm = attn.v_norm
+            self.k_norm = SafeRMSNorm(attn.k_norm)
+            self.v_norm = SafeRMSNorm(attn.v_norm)
         self.per_layer_input_gate = hf_layer.per_layer_input_gate
         self.per_layer_projection = hf_layer.per_layer_projection
-        self.post_per_layer_input_norm = hf_layer.post_per_layer_input_norm
+        self.post_per_layer_input_norm = SafeRMSNorm(hf_layer.post_per_layer_input_norm)
         self.register_buffer("layer_scalar", hf_layer.layer_scalar)
 
 
@@ -107,9 +133,9 @@ class E2BStep(nn.Module):
         super().__init__()
         dtype = lm_head_weight.dtype
         self.layers = nn.ModuleList(layers)
-        self.norm = norm
+        self.norm = SafeRMSNorm(norm)
         self.per_layer_model_projection = per_layer_model_projection
-        self.per_layer_projection_norm = per_layer_projection_norm
+        self.per_layer_projection_norm = SafeRMSNorm(per_layer_projection_norm)
         self.act_fn = act_fn
         self.lm_head_weight = lm_head_weight  # tied output projection (same tensor as the host token table)
         self.num_layers = num_layers
