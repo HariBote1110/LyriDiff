@@ -260,3 +260,25 @@ def test_traced_forward_matches_eager_for_t1_and_t4():
         eager2 = step(*args2)
         step.reset_cache()
         assert max_abs(traced(*args2), eager2) < TOL
+
+
+def test_safe_rms_norm_matches_gemma_norm_and_survives_fp16_overflow():
+    # Gemma4RMSNorm squares its input. In fp16 a BOS-token residual of a few hundred overflows (300^2 > 65504),
+    # which turned the converted Core ML graph into NaN. SafeRMSNorm divides by the per-token max first.
+    from transformers.models.gemma4.modeling_gemma4 import Gemma4RMSNorm
+
+    from e2b_step import SafeRMSNorm
+
+    torch.manual_seed(1)
+    norm = Gemma4RMSNorm(16, eps=1e-6)
+    with torch.no_grad():
+        norm.weight.uniform_(0.5, 1.5)
+    safe = SafeRMSNorm(norm)
+
+    x = torch.randn(1, 3, 16)
+    assert max_abs(safe(x), norm(x)) < 1e-5
+
+    big = (torch.randn(1, 2, 16) * 300.0).half()
+    out = safe(big)
+    assert torch.isfinite(out).all()
+    assert max_abs(out.float(), norm(big.float()).half().float()) < 1e-2
