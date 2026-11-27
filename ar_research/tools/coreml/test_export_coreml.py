@@ -124,3 +124,34 @@ def test_quantisation_variants_are_parsed():
         pass
     else:
         raise AssertionError("unknown variant must raise ValueError")
+
+
+def test_latency_summary_gives_median_and_p90():
+    import bench_coreml as bc
+
+    s = bc.latency_summary([1.0, 2.0, 3.0, 4.0, 100.0])
+    assert s["median_ms"] == 3.0
+    assert abs(s["p90_ms"] - 61.6) < 1e-9
+    assert s["n"] == 5
+
+
+def test_song_estimate_is_ten_prefill_calls_plus_500_decode_steps():
+    import bench_coreml as bc
+
+    assert abs(bc.song_estimate_s(prefill_ms=100.0, decode_ms=20.0) - 11.0) < 1e-9
+
+
+def test_compute_device_labels():
+    import bench_coreml as bc
+
+    assert bc.device_label("MLNeuralEngineComputeDevice") == "NE"
+    assert bc.device_label("MLGPUComputeDevice") == "GPU"
+    assert bc.device_label("MLCPUComputeDevice") == "CPU"
+    assert bc.device_label(None) == "unknown"
+
+
+def test_greedy_agreement_counts_and_first_divergence():
+    import bench_coreml as bc
+
+    assert bc.greedy_agreement([1, 2, 9, 4], [1, 2, 3, 4]) == {"matches": 3, "n": 4, "first_divergence": 2}
+    assert bc.greedy_agreement([1, 2], [1, 2]) == {"matches": 2, "n": 2, "first_divergence": None}
