@@ -74,9 +74,9 @@ def test_pred_summary_counts(tmp_path):
     s = pred_summary(str(path))
     assert s["songs"] == 2
     assert s["lines"] == 5
-    assert s["untranslated"] == 1
+    assert s["untranslated"] == 2  # "alpha" and "beta ⁇" (ASCII letters, no Japanese)
     assert s["unknown_token"] == 1
-    assert s["untranslated_pct"] == 20.0
+    assert s["untranslated_pct"] == 40.0
 
 
 def test_meta_summary_counts(tmp_path):
