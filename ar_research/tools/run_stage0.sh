@@ -38,12 +38,16 @@ for MODEL in "${MODELS[@]}"; do
     continue
   fi
   SAFE="${MODEL//\//_}"
+  EXTRA=()
+  if [[ "$MODEL" == "qwen3-1.7b-mlx" ]]; then
+    EXTRA=(--no-think-suffix)
+  fi
   "$LMS" unload --all
   "$LMS" load "$MODEL" --context-length "$CTX" -y
-  "$PY" "$ZS" --songs "$USER40" --model "$MODEL" \
+  "$PY" "$ZS" --songs "$USER40" --model "$MODEL" ${EXTRA[@]+"${EXTRA[@]}"} \
     --out "$OUT/${SAFE}_user40.jsonl" \
     > "$OUT/${SAFE}_user40.summary.json" 2> "$OUT/${SAFE}_user40.log"
-  "$PY" "$ZS" --songs "$LRC" --limit 100 --model "$MODEL" \
+  "$PY" "$ZS" --songs "$LRC" --limit 100 --model "$MODEL" ${EXTRA[@]+"${EXTRA[@]}"} \
     --out "$OUT/${SAFE}_test100.jsonl" \
     > "$OUT/${SAFE}_test100.summary.json" 2> "$OUT/${SAFE}_test100.log"
 done
