@@ -87,7 +87,9 @@ def build_model(seed=0):
     with torch.no_grad():
         for p in model.parameters():
             if p.dim() >= 2:
-                p.normal_(0.0, 0.1)
+                # std 0.1 made fp32 rounding alone reach ~3e-4 at one position (fp64 agrees to 1e-15);
+                # 0.05 keeps the fp32 error ~2e-6 while the no-window control still differs by ~1.
+                p.normal_(0.0, 0.05)
             else:
                 p.uniform_(0.5, 1.5)
         for layer in model.model.layers:
