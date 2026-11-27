@@ -628,6 +628,8 @@ $T sync $N s2 /content/ckpt/s2 /Volumes/ExtendSSD-W/LyriDiff/ckpt/s2 30 600 stop
 
 **Gemma 4 E2B のパラメータ内訳 [確認済]**（HF の `google/gemma-4-E2B` の safetensors ヘッダから集計、BF16）: Transformer 層 18.5 億、通常の埋め込み 4.0 億、層ごとの埋め込み（PLE、表引きのみ）23.5 億、音声エンコーダ 3.0 億、画像エンコーダ 1.7 億。音声・画像を外して INT4 にすると配布は約 2.3〜2.6GB の見込み [未検証]。PLE の Core ML / ANE での扱いは [未検証]。
 
+- **[決定]** 2026-11-28: 配布サイズの目標を約 1.2GB から約 2.5GB に緩め、Gemma 4 E2B を本命にする（ユーザー「2.5GB に緩める」）。外部ダウンロード配布（アプリ同梱ではない）が前提。
+
 ---
 
 ## 9. 未決定の論点
