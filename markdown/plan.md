@@ -622,6 +622,8 @@ $T sync $N s2 /content/ckpt/s2 /Volumes/ExtendSSD-W/LyriDiff/ckpt/s2 30 600 stop
 
 **実装。** 実行スクリプトは `ar_research/` に置く（TDD）。Mac mini で数時間の見込み。
 
+**結果 [確認済]。** 2026-11-28 に 6 モデルとも完走（0 CU、詳細は `ar_research/notes/stage0-zeroshot-run.md`）。user40 の chrF は Gemma 4 E2B 36.05（v2 35.28、A 34.78）、LFM2.5-1.2B-JP 24.32、Qwen3.5-2B 20.89、Qwen3-1.7B 17.13。test 100 曲でも Gemma 4 E2B が 34.19 で v2（30.40）・A（31.08）を上回った。基準 (b) を満たすのは Gemma 4 E2B のみ。ただし同じ系列の教師との文体の近さが乗っている可能性があり、一人称の混在は 5/37 曲で v2 より多い。総パラメータ 51.2 億でサイズ条件を満たさないため、基準どおり自動採用はしない。基準 (a)（目視、`data/eval/review_stage0_user40.html`）はユーザーの判定待ち。
+
 ---
 
 ## 9. 未決定の論点

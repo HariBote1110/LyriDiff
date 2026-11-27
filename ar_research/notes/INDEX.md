@@ -1,1 +1,2 @@
+- [stage0-zeroshot-run.md](stage0-zeroshot-run.md) — ステージ0の結果（2026-11-28、0 CU。user40 chrF: Gemma 4 E2B 36.05 が v2 35.28 を上回り、他の本命 3 つは 17〜24。目視は未判定）
 - `ar_research/tools/`: 事前学習済み AR（LM Studio, localhost）のゼロショット翻訳（zeroshot.py）、追加統計（extra_stats.py）、並列レビューページ（review_page.py）、ステージ0の一括実行（run_stage0.sh）。テストは各 `test_*.py`。
