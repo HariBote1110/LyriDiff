@@ -17,9 +17,9 @@ Cache layout: k_sliding / v_sliding [n_sliding_producers, 1, L, 256], k_full / v
 against the 8 query heads works without repeat_kv. Slot order is the layer order of the producers.
 Layers 15..34 (KV-shared) read the slot of the last producer of their type (13 for sliding, 14 for full).
 
-Cache write: `cache[slot:slot+1].index_copy_(2, write_pos + arange(T), kv)`. It is an in-place write
-into a registered buffer with a tensor-valued index, so it traces to a plain scatter with no
-data-dependent shapes.
+Cache write: `cache.index_put_((slot, 0, write_pos + arange(T)), kv[0, 0])` on the root buffer. The
+root-buffer form converts to a state update; `index_copy_` and a write through a slice view do not
+(coremltools 9, see `_cache_write`).
 """
 
 import torch
@@ -32,13 +32,25 @@ SLIDING = "sliding_attention"
 
 
 def _rotate_half(x):
-    half = x.shape[-1] // 2
-    return torch.cat((-x[..., half:], x[..., :half]), dim=-1)
+    # chunk instead of a shape-derived slice: x.shape[-1] // 2 traces to a tensor floor_divide that
+    # coremltools cannot convert. The result is identical.
+    x1, x2 = x.chunk(2, dim=-1)
+    return torch.cat((-x2, x1), dim=-1)
 
 
 def _rope(x, cos, sin):
     # x [1, T, heads, D]; cos/sin [1, T, D]. Same arithmetic as transformers' apply_rotary_pos_emb(unsqueeze_dim=2).
     return x * cos.unsqueeze(2) + _rotate_half(x) * sin.unsqueeze(2)
+
+
+def _cache_write(cache, slot, write_index, kv):
+    """Write kv [1, 1, T, D] into cache [n, 1, L, D] at slot, positions write_index [T], in place.
+
+    The write indexes the root buffer. A write through a slice view (`cache[slot:slot+1, ...] = kv`) is
+    traced but lost in the converted Core ML state (checked on coremltools 9: state unchanged after predict).
+    """
+    zeros = torch.zeros_like(write_index)
+    cache.index_put_((zeros + slot, zeros, write_index), kv[0, 0])
 
 
 class _Layer(nn.Module):
@@ -106,6 +118,9 @@ class E2BStep(nn.Module):
         self.ple_input_scale = ple_input_scale
         self.softcap = softcap
         self.max_len = max_len
+        # Set only while tracing for Core ML (see export_coreml.convert_step). A Python int keeps T out of
+        # the graph; shape-derived T traces to aten::size -> aten::Int, which coremltools cannot convert.
+        self.trace_T = None
         self.register_buffer("k_sliding", torch.zeros(n_sliding, 1, max_len, head_dim_sliding, dtype=dtype))
         self.register_buffer("v_sliding", torch.zeros(n_sliding, 1, max_len, head_dim_sliding, dtype=dtype))
         self.register_buffer("k_full", torch.zeros(n_full, 1, max_len, head_dim_full, dtype=dtype))
@@ -176,7 +191,7 @@ class E2BStep(nn.Module):
                 buf.zero_()
 
     def forward(self, inputs_embeds, ple_token, cos_s, sin_s, cos_f, sin_f, mask_s, mask_f, write_pos):
-        T = inputs_embeds.shape[1]
+        T = self.trace_T if self.trace_T is not None else inputs_embeds.shape[1]
 
         # Per-Layer Embeddings: context part from the hidden input, combined with the token part.
         ctx = self.per_layer_model_projection(inputs_embeds) * self.ple_proj_scale
@@ -202,8 +217,8 @@ class E2BStep(nn.Module):
                 k = layer.k_norm(layer.k_proj(x).view(1, T, 1, layer.head_dim))
                 k = _rope(k, cos, sin).transpose(1, 2)  # [1, 1, T, D]
                 v = layer.v_norm(layer.v_proj(x).view(1, T, 1, layer.head_dim)).transpose(1, 2)
-                k_cache[layer.slot : layer.slot + 1].index_copy_(2, write_index, k)
-                v_cache[layer.slot : layer.slot + 1].index_copy_(2, write_index, v)
+                _cache_write(k_cache, layer.slot, write_index, k)
+                _cache_write(v_cache, layer.slot, write_index, v)
 
             k_all = k_cache[layer.read_slot : layer.read_slot + 1]  # [1, 1, L, D]
             v_all = v_cache[layer.read_slot : layer.read_slot + 1]
