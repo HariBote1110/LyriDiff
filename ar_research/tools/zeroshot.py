@@ -55,19 +55,35 @@ def _meta(parsed, had_think, completion_tokens, finish_reason):
     }
 
 
-def translate_song(lines, chat_fn):
+NO_THINK_SUFFIX = " /no_think"
+
+
+def apply_no_think_suffix(messages):
+    """Return a new message list with NO_THINK_SUFFIX appended to the last user message only."""
+    out = [dict(m) for m in messages]
+    for i in range(len(out) - 1, -1, -1):
+        if out[i].get("role") == "user":
+            out[i]["content"] = out[i]["content"] + NO_THINK_SUFFIX
+            break
+    return out
+
+
+def translate_song(lines, chat_fn, no_think_suffix=False):
     """Translate one song. chat_fn(messages) -> {"content", "completion_tokens", "finish_reason"[, "had_reasoning"]}.
 
     Always returns exactly len(lines) output strings.
     """
     n = len(lines)
     messages = build_messages(lines)
+    if no_think_suffix:
+        messages = apply_no_think_suffix(messages)
     try:
         result = chat_fn(messages)
     except Exception as e:  # noqa: BLE001 - recorded in meta, body text never kept
         status = getattr(e, "code", "")
         meta = _meta(parse_response("", n), False, None, None)
         meta["error"] = f"{type(e).__name__} {status}".strip()
+        meta["no_think_suffix"] = no_think_suffix
         return {"lines": [""] * n, "meta": meta}
 
     text, had_tag = strip_think(result.get("content") or "")
@@ -75,6 +91,7 @@ def translate_song(lines, chat_fn):
     parsed = parse_response(text, n)
     out_lines = [parsed["items"].get(str(k), "") for k in range(1, n + 1)]
     meta = _meta(parsed, had_think, result.get("completion_tokens"), result.get("finish_reason"))
+    meta["no_think_suffix"] = no_think_suffix
     return {"lines": out_lines, "meta": meta}
 
 
@@ -148,7 +165,7 @@ def _stderr_progress(i, total, song_id, meta, seconds):
     sys.stderr.flush()
 
 
-def run_songs(songs, chat_fn, out_path, meta_path, progress=_stderr_progress):
+def run_songs(songs, chat_fn, out_path, meta_path, progress=_stderr_progress, no_think_suffix=False):
     """Translate songs, appending predictions and meta. Skips ids already in out_path."""
     done = _load_done_ids(out_path)
     total = len(songs)
@@ -157,7 +174,7 @@ def run_songs(songs, chat_fn, out_path, meta_path, progress=_stderr_progress):
             if song["id"] in done:
                 continue
             t0 = time.monotonic()
-            res = translate_song(song["lines"], chat_fn)
+            res = translate_song(song["lines"], chat_fn, no_think_suffix=no_think_suffix)
             seconds = round(time.monotonic() - t0, 3)
             fo.write(json.dumps({"id": song["id"], "lines": res["lines"]}, ensure_ascii=False) + "\n")
             fo.flush()
@@ -217,11 +234,14 @@ def main(argv=None):
     p.add_argument("--limit", type=int, default=None)
     p.add_argument("--base-url", default=DEFAULT_BASE_URL)
     p.add_argument("--max-tokens", type=int, default=DEFAULT_MAX_TOKENS)
+    p.add_argument("--no-think-suffix", action="store_true",
+                   help="append ' /no_think' to the last user message (Qwen3 soft switch)")
     args = p.parse_args(argv)
 
     songs = read_songs(args.songs, args.limit)
     chat_fn = make_chat_fn(args.model, args.base_url, args.max_tokens)
-    summary = run_songs(songs, chat_fn, args.out, meta_path_for(args.out))
+    summary = run_songs(songs, chat_fn, args.out, meta_path_for(args.out),
+                        no_think_suffix=args.no_think_suffix)
     print(json.dumps(summary))
     return 0
 
