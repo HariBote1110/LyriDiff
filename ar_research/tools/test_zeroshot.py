@@ -8,6 +8,7 @@ import urllib.error
 sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from zeroshot import (  # noqa: E402
+    apply_no_think_suffix,
     build_request_body,
     extract_chat_result,
     make_chat_fn,
@@ -241,3 +242,49 @@ def test_run_songs_preserves_input_order_and_line_counts(tmp_path):
     assert [p["id"] for p in preds] == [7, 5]
     assert [len(p["lines"]) for p in preds] == [1, 2]
 
+
+
+def test_no_think_suffix_appends_to_last_user_message_only():
+    messages = [
+        {"role": "system", "content": "sys text"},
+        {"role": "user", "content": "user text"},
+    ]
+    out = apply_no_think_suffix(messages)
+    assert out[1]["content"] == "user text /no_think"
+    assert out[0] == {"role": "system", "content": "sys text"}
+
+
+def test_no_think_suffix_does_not_mutate_input():
+    import copy
+
+    messages = [
+        {"role": "system", "content": "sys text"},
+        {"role": "user", "content": "user text"},
+    ]
+    before = copy.deepcopy(messages)
+    apply_no_think_suffix(messages)
+    assert messages == before
+
+
+def test_translate_song_sends_suffix_and_records_flag():
+    seen = []
+
+    def chat(messages):
+        seen.append(messages)
+        return {"content": "1. 甲\n2. 乙", "completion_tokens": 2, "finish_reason": "stop"}
+
+    out = translate_song(LINES, chat, no_think_suffix=True)
+    assert seen[0][-1]["content"].endswith(" /no_think")
+    assert out["meta"]["no_think_suffix"] is True
+
+
+def test_translate_song_default_has_no_suffix_and_flag_false():
+    seen = []
+
+    def chat(messages):
+        seen.append(messages)
+        return {"content": "1. 甲\n2. 乙", "completion_tokens": 2, "finish_reason": "stop"}
+
+    out = translate_song(LINES, chat)
+    assert not seen[0][-1]["content"].endswith("/no_think")
+    assert out["meta"]["no_think_suffix"] is False
