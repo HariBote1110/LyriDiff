@@ -279,7 +279,8 @@ def measure_cell(variant, cu, work, greedy_only=False):
 
     if not greedy_only:
         try:
-            cell["compute_plan_decode"] = plan_summary(dec_path, cu)
+            # MLComputePlan reads a compiled .mlmodelc; given the .mlpackage it aborts the process natively.
+            cell["compute_plan_decode"] = plan_summary(dec.get_compiled_model_path(), cu)
         except Exception as e:  # noqa: BLE001
             err("compute_plan_decode", e)
 
