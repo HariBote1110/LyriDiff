@@ -338,12 +338,15 @@ def write_cell(work, cell):
 
 
 def merge(work, out_path):
-    with open(os.path.join(work, "reference.json")) as f:
+    with open(os.path.join(work, "reference.json"), encoding="utf-8") as f:
         ref = json.load(f)
     cells_dir = os.path.join(work, "cells")
     cells = []
     for name in sorted(os.listdir(cells_dir)):
-        with open(os.path.join(cells_dir, name)) as f:
+        # Skip macOS AppleDouble files (._*) that exFAT volumes create next to the real files.
+        if name.startswith("._") or not name.endswith(".json"):
+            continue
+        with open(os.path.join(cells_dir, name), encoding="utf-8") as f:
             cells.append(json.load(f))
     doc = {
         "reference": ref,
