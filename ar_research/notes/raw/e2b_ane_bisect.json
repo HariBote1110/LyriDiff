@@ -1,0 +1,1032 @@
+{
+  "environment": {
+    "host": "Mac mini (Apple M4)",
+    "macos": "26.6.2",
+    "torch": "2.10.0",
+    "coremltools": "9.0"
+  },
+  "settings": {
+    "decode_T": 1,
+    "max_len": 2048,
+    "short_len": 512,
+    "warmup": 5,
+    "calls": 30,
+    "compute_precision": "FP16",
+    "compute_units": [
+      "CPU_AND_NE",
+      "CPU_ONLY"
+    ]
+  },
+  "ladder": {
+    "C1": [
+      "stateless",
+      "max_len_512"
+    ],
+    "C2": [
+      "stateless",
+      "split_head",
+      "max_len_512"
+    ],
+    "C3": [
+      "stateless",
+      "max_len_512"
+    ],
+    "C4": [
+      "stateless",
+      "split_head",
+      "max_len_512"
+    ],
+    "C5": [
+      "vocab_slices_4",
+      "vocab_slices_8"
+    ],
+    "C6": [],
+    "C7": [
+      "stateless",
+      "max_len_512"
+    ]
+  },
+  "results": [
+    {
+      "component": "C1",
+      "note": "sliding KV producer (layer 0)",
+      "variant": "base",
+      "layers": [
+        0
+      ],
+      "errors": [
+        {
+          "stage": "compile_cpu_and_ne",
+          "error_class": "Exception",
+          "message": "This model was not loaded or compiled with the Core ML Framework."
+        },
+        {
+          "stage": "latency_CPU_AND_NE",
+          "error_class": "Exception",
+          "message": "This model was not loaded with the Core ML Framework. Cannot get state."
+        }
+      ],
+      "ane_compiler_lines": [
+        "    NSLocalizedDescription = \"Failed to build the model execution plan using a model architecture file '/private/var/folders/6p/lqsdh9814kg7g1wggpf9h6lw0000gn/T/C1_base_B5156450-D2D3-4560-83EF-2F1A3C5D4DD3.mlmodelc/model.mil' with error code: -14.\";"
+      ],
+      "max_len": 2048,
+      "stateful": true,
+      "state_names": [
+        "k_sliding",
+        "v_sliding"
+      ],
+      "inputs": [
+        "h",
+        "ple",
+        "cos_s",
+        "sin_s",
+        "cos_f",
+        "sin_f",
+        "mask_s",
+        "mask_f",
+        "write_pos"
+      ],
+      "n_layers_in_component": 1,
+      "convert_s": 1.33,
+      "converts": true,
+      "size_mb": 72.46,
+      "lands_on_ne": false,
+      "compiles_cpu_and_ne": false,
+      "latency_ms": {
+        "CPU_ONLY": {
+          "median_ms": 1.3695835004909895,
+          "p90_ms": 1.3970041989523452,
+          "n": 30
+        }
+      }
+    },
+    {
+      "component": "C1",
+      "note": "sliding KV producer (layer 0)",
+      "variant": "max_len_512",
+      "layers": [
+        0
+      ],
+      "errors": [
+        {
+          "stage": "compile_cpu_and_ne",
+          "error_class": "Exception",
+          "message": "This model was not loaded or compiled with the Core ML Framework."
+        },
+        {
+          "stage": "latency_CPU_AND_NE",
+          "error_class": "Exception",
+          "message": "This model was not loaded with the Core ML Framework. Cannot get state."
+        }
+      ],
+      "ane_compiler_lines": [
+        "    NSLocalizedDescription = \"Failed to build the model execution plan using a model architecture file '/private/var/folders/6p/lqsdh9814kg7g1wggpf9h6lw0000gn/T/C1_max_len_512.mlmodelc/model.mil' with error code: -14.\";"
+      ],
+      "max_len": 512,
+      "stateful": true,
+      "state_names": [
+        "k_sliding",
+        "v_sliding"
+      ],
+      "inputs": [
+        "h",
+        "ple",
+        "cos_s",
+        "sin_s",
+        "cos_f",
+        "sin_f",
+        "mask_s",
+        "mask_f",
+        "write_pos"
+      ],
+      "n_layers_in_component": 1,
+      "convert_s": 1.4,
+      "converts": true,
+      "size_mb": 72.46,
+      "lands_on_ne": false,
+      "compiles_cpu_and_ne": false,
+      "latency_ms": {
+        "CPU_ONLY": {
+          "median_ms": 1.2627705000340939,
+          "p90_ms": 1.348024999970221,
+          "n": 30
+        }
+      }
+    },
+    {
+      "component": "C1",
+      "note": "sliding KV producer (layer 0)",
+      "variant": "no_scatter",
+      "layers": [
+        0
+      ],
+      "errors": [],
+      "ane_compiler_lines": [],
+      "max_len": 2048,
+      "stateful": false,
+      "state_names": [],
+      "inputs": [
+        "h",
+        "ple",
+        "cos_s",
+        "sin_s",
+        "cos_f",
+        "sin_f",
+        "mask_s",
+        "mask_f",
+        "write_pos",
+        "k_sliding",
+        "v_sliding"
+      ],
+      "n_layers_in_component": 1,
+      "convert_s": 1.49,
+      "converts": true,
+      "size_mb": 72.46,
+      "lands_on_ne": true,
+      "compiles_cpu_and_ne": true,
+      "plan": {
+        "ops_all": {
+          "unknown": 140,
+          "NE": 149
+        },
+        "ops_non_const": {
+          "NE": 149,
+          "unknown": 4
+        },
+        "cost_share": {
+          "NE": 1.0,
+          "GPU": 0.0,
+          "CPU": 0.0,
+          "unknown": 0.0
+        },
+        "total_ops": 289
+      },
+      "latency_ms": {
+        "CPU_AND_NE": {
+          "median_ms": 1.7062500010069925,
+          "p90_ms": 1.7521708028652938,
+          "n": 30
+        },
+        "CPU_ONLY": {
+          "median_ms": 1.9325205012137303,
+          "p90_ms": 2.078021501802141,
+          "n": 30
+        }
+      }
+    },
+    {
+      "component": "C1",
+      "note": "sliding KV producer (layer 0)",
+      "variant": "stateless",
+      "layers": [
+        0
+      ],
+      "errors": [],
+      "ane_compiler_lines": [],
+      "max_len": 2048,
+      "stateful": false,
+      "state_names": [],
+      "inputs": [
+        "h",
+        "ple",
+        "cos_s",
+        "sin_s",
+        "cos_f",
+        "sin_f",
+        "mask_s",
+        "mask_f",
+        "write_pos",
+        "k_sliding",
+        "v_sliding"
+      ],
+      "n_layers_in_component": 1,
+      "convert_s": 1.49,
+      "converts": true,
+      "size_mb": 72.46,
+      "lands_on_ne": false,
+      "compiles_cpu_and_ne": true,
+      "plan": {
+        "ops_all": {
+          "unknown": 159,
+          "CPU": 85,
+          "NE": 72
+        },
+        "ops_non_const": {
+          "CPU": 85,
+          "NE": 72,
+          "unknown": 3
+        },
+        "cost_share": {
+          "NE": 0.7730705442041683,
+          "GPU": 0.0,
+          "CPU": 0.22692945579583165,
+          "unknown": 0.0
+        },
+        "total_ops": 316
+      },
+      "latency_ms": {
+        "CPU_AND_NE": {
+          "median_ms": 2.318458500667475,
+          "p90_ms": 2.453471199623891,
+          "n": 30
+        },
+        "CPU_ONLY": {
+          "median_ms": 2.267854501042166,
+          "p90_ms": 2.6033826994535048,
+          "n": 30
+        }
+      }
+    },
+    {
+      "component": "C2",
+      "note": "full KV producer, head_dim 512 (layer 4)",
+      "variant": "base",
+      "layers": [
+        4
+      ],
+      "errors": [
+        {
+          "stage": "compile_cpu_and_ne",
+          "error_class": "Exception",
+          "message": "This model was not loaded or compiled with the Core ML Framework."
+        },
+        {
+          "stage": "latency_CPU_AND_NE",
+          "error_class": "Exception",
+          "message": "This model was not loaded with the Core ML Framework. Cannot get state."
+        }
+      ],
+      "ane_compiler_lines": [
+        "    NSLocalizedDescription = \"Failed to build the model execution plan using a model architecture file '/private/var/folders/6p/lqsdh9814kg7g1wggpf9h6lw0000gn/T/C2_base.mlmodelc/model.mil' with error code: -14.\";"
+      ],
+      "max_len": 2048,
+      "stateful": true,
+      "state_names": [
+        "k_full",
+        "v_full"
+      ],
+      "inputs": [
+        "h",
+        "ple",
+        "cos_s",
+        "sin_s",
+        "cos_f",
+        "sin_f",
+        "mask_s",
+        "mask_f",
+        "write_pos"
+      ],
+      "n_layers_in_component": 1,
+      "convert_s": 1.47,
+      "converts": true,
+      "size_mb": 86.62,
+      "lands_on_ne": false,
+      "compiles_cpu_and_ne": false,
+      "latency_ms": {
+        "CPU_ONLY": {
+          "median_ms": 1.766249999491265,
+          "p90_ms": 1.9897622001735726,
+          "n": 30
+        }
+      }
+    },
+    {
+      "component": "C2",
+      "note": "full KV producer, head_dim 512 (layer 4)",
+      "variant": "max_len_512",
+      "layers": [
+        4
+      ],
+      "errors": [
+        {
+          "stage": "compile_cpu_and_ne",
+          "error_class": "Exception",
+          "message": "This model was not loaded or compiled with the Core ML Framework."
+        },
+        {
+          "stage": "latency_CPU_AND_NE",
+          "error_class": "Exception",
+          "message": "This model was not loaded with the Core ML Framework. Cannot get state."
+        }
+      ],
+      "ane_compiler_lines": [
+        "    NSLocalizedDescription = \"Failed to build the model execution plan using a model architecture file '/private/var/folders/6p/lqsdh9814kg7g1wggpf9h6lw0000gn/T/C2_max_len_512.mlmodelc/model.mil' with error code: -14.\";"
+      ],
+      "max_len": 512,
+      "stateful": true,
+      "state_names": [
+        "k_full",
+        "v_full"
+      ],
+      "inputs": [
+        "h",
+        "ple",
+        "cos_s",
+        "sin_s",
+        "cos_f",
+        "sin_f",
+        "mask_s",
+        "mask_f",
+        "write_pos"
+      ],
+      "n_layers_in_component": 1,
+      "convert_s": 1.53,
+      "converts": true,
+      "size_mb": 86.62,
+      "lands_on_ne": false,
+      "compiles_cpu_and_ne": false,
+      "latency_ms": {
+        "CPU_ONLY": {
+          "median_ms": 1.61975000082748,
+          "p90_ms": 1.751596100802999,
+          "n": 30
+        }
+      }
+    },
+    {
+      "component": "C2",
+      "note": "full KV producer, head_dim 512 (layer 4)",
+      "variant": "split_head",
+      "layers": [
+        4
+      ],
+      "errors": [
+        {
+          "stage": "compile_cpu_and_ne",
+          "error_class": "Exception",
+          "message": "This model was not loaded or compiled with the Core ML Framework."
+        },
+        {
+          "stage": "latency_CPU_AND_NE",
+          "error_class": "Exception",
+          "message": "This model was not loaded with the Core ML Framework. Cannot get state."
+        }
+      ],
+      "ane_compiler_lines": [
+        "    NSLocalizedDescription = \"Failed to build the model execution plan using a model architecture file '/private/var/folders/6p/lqsdh9814kg7g1wggpf9h6lw0000gn/T/C2_split_head.mlmodelc/model.mil' with error code: -14.\";"
+      ],
+      "max_len": 2048,
+      "stateful": true,
+      "state_names": [
+        "k_full",
+        "v_full"
+      ],
+      "inputs": [
+        "h",
+        "ple",
+        "cos_s",
+        "sin_s",
+        "cos_f",
+        "sin_f",
+        "mask_s",
+        "mask_f",
+        "write_pos"
+      ],
+      "n_layers_in_component": 1,
+      "convert_s": 1.54,
+      "converts": true,
+      "size_mb": 86.63,
+      "lands_on_ne": false,
+      "compiles_cpu_and_ne": false,
+      "latency_ms": {
+        "CPU_ONLY": {
+          "median_ms": 1.9353954994585365,
+          "p90_ms": 2.053371101646917,
+          "n": 30
+        }
+      }
+    },
+    {
+      "component": "C2",
+      "note": "full KV producer, head_dim 512 (layer 4)",
+      "variant": "stateless",
+      "layers": [
+        4
+      ],
+      "errors": [],
+      "ane_compiler_lines": [],
+      "max_len": 2048,
+      "stateful": false,
+      "state_names": [],
+      "inputs": [
+        "h",
+        "ple",
+        "cos_s",
+        "sin_s",
+        "cos_f",
+        "sin_f",
+        "mask_s",
+        "mask_f",
+        "write_pos",
+        "k_full",
+        "v_full"
+      ],
+      "n_layers_in_component": 1,
+      "convert_s": 1.54,
+      "converts": true,
+      "size_mb": 86.62,
+      "lands_on_ne": false,
+      "compiles_cpu_and_ne": true,
+      "plan": {
+        "ops_all": {
+          "unknown": 160,
+          "CPU": 85,
+          "NE": 72
+        },
+        "ops_non_const": {
+          "CPU": 85,
+          "NE": 72,
+          "unknown": 3
+        },
+        "cost_share": {
+          "NE": 0.7752737830477904,
+          "GPU": 0.0,
+          "CPU": 0.22472621695220954,
+          "unknown": 0.0
+        },
+        "total_ops": 317
+      },
+      "latency_ms": {
+        "CPU_AND_NE": {
+          "median_ms": 3.32185449951794,
+          "p90_ms": 3.4667625004658476,
+          "n": 30
+        },
+        "CPU_ONLY": {
+          "median_ms": 3.102145499724429,
+          "p90_ms": 3.220783300275798,
+          "n": 30
+        }
+      }
+    },
+    {
+      "component": "C3",
+      "note": "sliding KV-shared, FFN 12288 (layer 15)",
+      "variant": "base",
+      "layers": [
+        15
+      ],
+      "errors": [],
+      "ane_compiler_lines": [],
+      "max_len": 2048,
+      "stateful": true,
+      "state_names": [
+        "k_sliding",
+        "v_sliding"
+      ],
+      "inputs": [
+        "h",
+        "ple",
+        "cos_s",
+        "sin_s",
+        "cos_f",
+        "sin_f",
+        "mask_s",
+        "mask_f",
+        "write_pos"
+      ],
+      "n_layers_in_component": 1,
+      "convert_s": 1.9,
+      "converts": true,
+      "size_mb": 127.51,
+      "lands_on_ne": true,
+      "compiles_cpu_and_ne": true,
+      "plan": {
+        "ops_all": {
+          "unknown": 104,
+          "NE": 112
+        },
+        "ops_non_const": {
+          "NE": 112,
+          "unknown": 4
+        },
+        "cost_share": {
+          "NE": 1.0,
+          "GPU": 0.0,
+          "CPU": 0.0,
+          "unknown": 0.0
+        },
+        "total_ops": 216
+      },
+      "latency_ms": {
+        "CPU_AND_NE": {
+          "median_ms": 2.1659795002051396,
+          "p90_ms": 2.2934664000786142,
+          "n": 30
+        },
+        "CPU_ONLY": {
+          "median_ms": 2.031854501183261,
+          "p90_ms": 2.133825000055367,
+          "n": 30
+        }
+      }
+    },
+    {
+      "component": "C4",
+      "note": "full KV-shared (layer 19)",
+      "variant": "base",
+      "layers": [
+        19
+      ],
+      "errors": [],
+      "ane_compiler_lines": [],
+      "max_len": 2048,
+      "stateful": true,
+      "state_names": [
+        "k_full",
+        "v_full"
+      ],
+      "inputs": [
+        "h",
+        "ple",
+        "cos_s",
+        "sin_s",
+        "cos_f",
+        "sin_f",
+        "mask_s",
+        "mask_f",
+        "write_pos"
+      ],
+      "n_layers_in_component": 1,
+      "convert_s": 2.01,
+      "converts": true,
+      "size_mb": 140.1,
+      "lands_on_ne": true,
+      "compiles_cpu_and_ne": true,
+      "plan": {
+        "ops_all": {
+          "unknown": 104,
+          "NE": 112
+        },
+        "ops_non_const": {
+          "NE": 112,
+          "unknown": 4
+        },
+        "cost_share": {
+          "NE": 1.0,
+          "GPU": 0.0,
+          "CPU": 0.0,
+          "unknown": 0.0
+        },
+        "total_ops": 216
+      },
+      "latency_ms": {
+        "CPU_AND_NE": {
+          "median_ms": 2.412437499515363,
+          "p90_ms": 2.4968584013549844,
+          "n": 30
+        },
+        "CPU_ONLY": {
+          "median_ms": 2.305270500073675,
+          "p90_ms": 2.3509167000156594,
+          "n": 30
+        }
+      }
+    },
+    {
+      "component": "C5",
+      "note": "final norm + tied lm_head + softcap (stateless)",
+      "variant": "base",
+      "layers": null,
+      "errors": [],
+      "ane_compiler_lines": [],
+      "max_len": 2048,
+      "stateful": false,
+      "state_names": [],
+      "inputs": [
+        "h"
+      ],
+      "n_layers_in_component": null,
+      "convert_s": 23.3,
+      "converts": true,
+      "size_mb": 805.86,
+      "lands_on_ne": false,
+      "compiles_cpu_and_ne": true,
+      "plan": {
+        "ops_all": {
+          "unknown": 15,
+          "CPU": 17
+        },
+        "ops_non_const": {
+          "CPU": 17
+        },
+        "cost_share": {
+          "NE": 0.0,
+          "GPU": 0.0,
+          "CPU": 1.0,
+          "unknown": 0.0
+        },
+        "total_ops": 32
+      },
+      "latency_ms": {
+        "CPU_AND_NE": {
+          "median_ms": 8.791416497842874,
+          "p90_ms": 9.619578798447037,
+          "n": 30
+        },
+        "CPU_ONLY": {
+          "median_ms": 8.96993749847752,
+          "p90_ms": 9.699650301990914,
+          "n": 30
+        }
+      }
+    },
+    {
+      "component": "C5",
+      "note": "final norm + tied lm_head + softcap (stateless)",
+      "variant": "vocab_slices_4",
+      "layers": null,
+      "errors": [],
+      "ane_compiler_lines": [],
+      "max_len": 2048,
+      "stateful": false,
+      "state_names": [],
+      "inputs": [
+        "h"
+      ],
+      "n_layers_in_component": null,
+      "convert_s": 11.87,
+      "converts": true,
+      "size_mb": 805.47,
+      "lands_on_ne": false,
+      "compiles_cpu_and_ne": true,
+      "plan": {
+        "ops_all": {
+          "unknown": 20,
+          "CPU": 21
+        },
+        "ops_non_const": {
+          "CPU": 21
+        },
+        "cost_share": {
+          "NE": 0.0,
+          "GPU": 0.0,
+          "CPU": 1.0,
+          "unknown": 0.0
+        },
+        "total_ops": 41
+      },
+      "latency_ms": {
+        "CPU_AND_NE": {
+          "median_ms": 8.280312500573928,
+          "p90_ms": 8.911958097814932,
+          "n": 30
+        },
+        "CPU_ONLY": {
+          "median_ms": 8.424978999755695,
+          "p90_ms": 8.860841400746722,
+          "n": 30
+        }
+      }
+    },
+    {
+      "component": "C5",
+      "note": "final norm + tied lm_head + softcap (stateless)",
+      "variant": "vocab_slices_8",
+      "layers": null,
+      "errors": [],
+      "ane_compiler_lines": [],
+      "max_len": 2048,
+      "stateful": false,
+      "state_names": [],
+      "inputs": [
+        "h"
+      ],
+      "n_layers_in_component": null,
+      "convert_s": 12.21,
+      "converts": true,
+      "size_mb": 805.41,
+      "lands_on_ne": false,
+      "compiles_cpu_and_ne": true,
+      "plan": {
+        "ops_all": {
+          "unknown": 24,
+          "CPU": 25
+        },
+        "ops_non_const": {
+          "CPU": 25
+        },
+        "cost_share": {
+          "NE": 0.0,
+          "GPU": 0.0,
+          "CPU": 1.0,
+          "unknown": 0.0
+        },
+        "total_ops": 49
+      },
+      "latency_ms": {
+        "CPU_AND_NE": {
+          "median_ms": 8.713458499187254,
+          "p90_ms": 9.296170797460945,
+          "n": 30
+        },
+        "CPU_ONLY": {
+          "median_ms": 9.120416500081774,
+          "p90_ms": 10.480229802124086,
+          "n": 30
+        }
+      }
+    },
+    {
+      "component": "C6",
+      "note": "PLE context part (stateless)",
+      "variant": "base",
+      "layers": null,
+      "errors": [],
+      "ane_compiler_lines": [],
+      "max_len": 2048,
+      "stateful": false,
+      "state_names": [],
+      "inputs": [
+        "inputs_embeds",
+        "ple_token"
+      ],
+      "n_layers_in_component": 35,
+      "convert_s": 0.6,
+      "converts": true,
+      "size_mb": 27.57,
+      "lands_on_ne": false,
+      "compiles_cpu_and_ne": true,
+      "plan": {
+        "ops_all": {
+          "unknown": 16,
+          "CPU": 18
+        },
+        "ops_non_const": {
+          "CPU": 18
+        },
+        "cost_share": {
+          "NE": 0.0,
+          "GPU": 0.0,
+          "CPU": 1.0,
+          "unknown": 0.0
+        },
+        "total_ops": 34
+      },
+      "latency_ms": {
+        "CPU_AND_NE": {
+          "median_ms": 0.3802705014095409,
+          "p90_ms": 0.43032440189563204,
+          "n": 30
+        },
+        "CPU_ONLY": {
+          "median_ms": 0.36620850005419925,
+          "p90_ms": 0.4035664002003614,
+          "n": 30
+        }
+      }
+    },
+    {
+      "component": "C7",
+      "note": "layers 0..7 with KV states",
+      "variant": "base",
+      "layers": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ],
+      "errors": [
+        {
+          "stage": "compile_cpu_and_ne",
+          "error_class": "Exception",
+          "message": "This model was not loaded or compiled with the Core ML Framework."
+        },
+        {
+          "stage": "latency_CPU_AND_NE",
+          "error_class": "Exception",
+          "message": "This model was not loaded with the Core ML Framework. Cannot get state."
+        }
+      ],
+      "ane_compiler_lines": [
+        "    NSLocalizedDescription = \"Failed to build the model execution plan using a model architecture file '/private/var/folders/6p/lqsdh9814kg7g1wggpf9h6lw0000gn/T/C7_base.mlmodelc/model.mil' with error code: -14.\";"
+      ],
+      "max_len": 2048,
+      "stateful": true,
+      "state_names": [
+        "k_sliding",
+        "v_sliding",
+        "k_full",
+        "v_full"
+      ],
+      "inputs": [
+        "h",
+        "ple",
+        "cos_s",
+        "sin_s",
+        "cos_f",
+        "sin_f",
+        "mask_s",
+        "mask_f",
+        "write_pos"
+      ],
+      "n_layers_in_component": 8,
+      "convert_s": 10.26,
+      "converts": true,
+      "size_mb": 593.54,
+      "lands_on_ne": false,
+      "compiles_cpu_and_ne": false,
+      "latency_ms": {
+        "CPU_ONLY": {
+          "median_ms": 17.096270999900298,
+          "p90_ms": 20.458038100696285,
+          "n": 30
+        }
+      }
+    },
+    {
+      "component": "C7",
+      "note": "layers 0..7 with KV states",
+      "variant": "max_len_512",
+      "layers": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ],
+      "errors": [
+        {
+          "stage": "compile_cpu_and_ne",
+          "error_class": "Exception",
+          "message": "This model was not loaded or compiled with the Core ML Framework."
+        },
+        {
+          "stage": "latency_CPU_AND_NE",
+          "error_class": "Exception",
+          "message": "This model was not loaded with the Core ML Framework. Cannot get state."
+        }
+      ],
+      "ane_compiler_lines": [
+        "    NSLocalizedDescription = \"Failed to build the model execution plan using a model architecture file '/private/var/folders/6p/lqsdh9814kg7g1wggpf9h6lw0000gn/T/C7_max_len_512.mlmodelc/model.mil' with error code: -14.\";"
+      ],
+      "max_len": 512,
+      "stateful": true,
+      "state_names": [
+        "k_sliding",
+        "v_sliding",
+        "k_full",
+        "v_full"
+      ],
+      "inputs": [
+        "h",
+        "ple",
+        "cos_s",
+        "sin_s",
+        "cos_f",
+        "sin_f",
+        "mask_s",
+        "mask_f",
+        "write_pos"
+      ],
+      "n_layers_in_component": 8,
+      "convert_s": 10.45,
+      "converts": true,
+      "size_mb": 593.54,
+      "lands_on_ne": false,
+      "compiles_cpu_and_ne": false,
+      "latency_ms": {
+        "CPU_ONLY": {
+          "median_ms": 10.3993744996842,
+          "p90_ms": 11.576420799610787,
+          "n": 30
+        }
+      }
+    },
+    {
+      "component": "C7",
+      "note": "layers 0..7 with KV states",
+      "variant": "stateless",
+      "layers": [
+        0,
+        1,
+        2,
+        3,
+        4,
+        5,
+        6,
+        7
+      ],
+      "errors": [],
+      "ane_compiler_lines": [],
+      "max_len": 2048,
+      "stateful": false,
+      "state_names": [],
+      "inputs": [
+        "h",
+        "ple",
+        "cos_s",
+        "sin_s",
+        "cos_f",
+        "sin_f",
+        "mask_s",
+        "mask_f",
+        "write_pos",
+        "k_sliding",
+        "v_sliding",
+        "k_full",
+        "v_full"
+      ],
+      "n_layers_in_component": 8,
+      "convert_s": 10.42,
+      "converts": true,
+      "size_mb": 593.53,
+      "lands_on_ne": false,
+      "compiles_cpu_and_ne": true,
+      "plan": {
+        "ops_all": {
+          "unknown": 1222,
+          "CPU": 122,
+          "NE": 1110
+        },
+        "ops_non_const": {
+          "CPU": 122,
+          "NE": 1110
+        },
+        "cost_share": {
+          "NE": 0.7370283495332749,
+          "GPU": 0.0,
+          "CPU": 0.26297165046672183,
+          "unknown": 0.0
+        },
+        "total_ops": 2454
+      },
+      "latency_ms": {
+        "CPU_AND_NE": {
+          "median_ms": 20.73495849799656,
+          "p90_ms": 23.628320198258738,
+          "n": 30
+        },
+        "CPU_ONLY": {
+          "median_ms": 19.68356250108627,
+          "p90_ms": 22.323304099336386,
+          "n": 30
+        }
+      }
+    }
+  ],
+  "skipped": [
+    {
+      "component": "C2",
+      "variant": "no_scatter",
+      "reason": "skipped: scope cut 2026-11-28"
+    },
+    {
+      "component": "C7",
+      "variant": "no_scatter",
+      "reason": "skipped: scope cut 2026-11-28"
+    },
+    {
+      "component": "all",
+      "variant": "SafeRMSNorm fp32-statistics fix",
+      "reason": "skipped: scope cut 2026-11-28 (Red test 4ce2e90 remains in history)"
+    }
+  ]
+}
