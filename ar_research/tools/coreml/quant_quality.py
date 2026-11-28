@@ -209,13 +209,15 @@ def _agreement(got, ref):
 
 # ---- palettisation (CLI) --------------------------------------------------------------------------------
 
-def palettize(src, dst, nbits=4, group=16):
+def palettize(src, dst, nbits=4, group=16, mode="uniform"):
+    """Palettise with per_grouped_channel LUTs. mode "kmeans" needs scikit-learn, which is not installed (and no new
+    dependencies are allowed), so the default is "uniform" (equal-spaced LUT, no fitting)."""
     import coremltools as ct
 
     model = ct.models.MLModel(src, compute_units=ct.ComputeUnit.CPU_ONLY)
     config = ct.optimize.coreml.OptimizationConfig(
         global_config=ct.optimize.coreml.OpPalettizerConfig(
-            mode="kmeans", nbits=nbits, granularity="per_grouped_channel", group_size=group
+            mode=mode, nbits=nbits, granularity="per_grouped_channel", group_size=group
         )
     )
     t0 = time.time()

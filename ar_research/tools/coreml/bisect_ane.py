@@ -21,8 +21,7 @@ vocab_slices_4 / vocab_slices_8 (C5 only), max_len_512 (L = 512 instead of 2048)
 Run from the repo root with .venv/bin/python. Results are written as one JSON file per (component, variant) in
 the WORK directory (outside the repo), so an interrupted run resumes at the next missing one:
 
-    .venv/bin/python ar_research/tools/coreml/bisect_ane.py --components C1,C2
-    .venv/bin/python ar_research/tools/coreml/bisect_ane.py --ladder C2
+    .venv/bin/python ar_research/tools/coreml/bisect_ane.py --run C1:base
     .venv/bin/python ar_research/tools/coreml/bisect_ane.py --merge
 """
 
@@ -516,7 +515,9 @@ def run_one(text_model, name, variant, work=WORK):
         t0 = time.time()
         try:
             with capture_stderr(lines, log_path):
-                mlmodel = convert_component(module, input_specs, state_specs, "CPU_AND_NE")
+                # Converted for CPU_ONLY: building the CPU_AND_NE plan at save time fails with error code -14
+                # for some components, which would stop the conversion. The CPU_AND_NE compile is tested on load.
+                mlmodel = convert_component(module, input_specs, state_specs, "CPU_ONLY")
                 mlmodel.save(path)
             result["convert_s"] = round(time.time() - t0, 2)
         except Exception as e:  # noqa: BLE001
@@ -528,25 +529,29 @@ def run_one(text_model, name, variant, work=WORK):
     result["size_mb"] = round(_dir_mb(path), 2)
     del module
 
-    # Compile and compute plan on CPU_AND_NE. Loading the model is where the ANE compiler runs.
+    # Compile on CPU_AND_NE: loading the model is where the ANE compiler runs. A failed compile can show up at load
+    # or only when the compiled path is requested, so both are inside the capture and the check.
     import coremltools as ct
 
+    result["lands_on_ne"] = False
     try:
         with capture_stderr(lines):
             model = ct.models.MLModel(path, compute_units=ct.ComputeUnit.CPU_AND_NE)
+            compiled = model.get_compiled_model_path()
         result["compiles_cpu_and_ne"] = True
     except Exception as e:  # noqa: BLE001
+        model, compiled = None, None
         result["compiles_cpu_and_ne"] = False
-        result["errors"].append({"stage": "load_cpu_and_ne", "error_class": type(e).__name__, "message": str(e)[:1000]})
-        return _save(result, work, label)
-    compiled = model.get_compiled_model_path()
-    try:
-        plan = plan_counts(compiled, "CPU_AND_NE")
-        result["plan"] = plan
-        result["lands_on_ne"] = lands_on_ne(plan["ops_non_const"])
-    except Exception as e:  # noqa: BLE001
-        result["errors"].append({"stage": "compute_plan", "error_class": type(e).__name__, "message": str(e)[:1000]})
-        result["lands_on_ne"] = False
+        result["errors"].append({"stage": "compile_cpu_and_ne", "error_class": type(e).__name__,
+                                 "message": str(e)[:1000]})
+    if compiled is not None:
+        try:
+            plan = plan_counts(compiled, "CPU_AND_NE")
+            result["plan"] = plan
+            result["lands_on_ne"] = lands_on_ne(plan["ops_non_const"])
+        except Exception as e:  # noqa: BLE001
+            result["errors"].append({"stage": "compute_plan", "error_class": type(e).__name__,
+                                     "message": str(e)[:1000]})
     del model
 
     result["latency_ms"] = {}
@@ -583,18 +588,12 @@ def load_text_model():
     return model.model
 
 
-def run_components(names, work=WORK):
-    text = None
-    for name in names:
-        if text is None:
-            text = load_text_model()
-        base = run_one(text, name, "base", work)
-        if base.get("lands_on_ne"):
-            continue
-        for variant in variant_ladder(name):
-            res = run_one(text, name, variant, work)  # resumes from its saved result if present
-            if res.get("lands_on_ne"):
-                break
+def run_pairs(pairs, work=WORK):
+    """Run (component, variant) pairs in this process. The runner starts one process per pair (ANE state is kept
+    separate); a saved result is reused, so a rerun skips finished pairs."""
+    text = load_text_model()
+    for name, variant in pairs:
+        run_one(text, name, variant, work)
 
 
 def merge(work, out_path):
@@ -628,12 +627,13 @@ def merge(work, out_path):
 def main(argv=None):
     p = argparse.ArgumentParser(description=__doc__.splitlines()[0])
     p.add_argument("--work", default=WORK)
-    p.add_argument("--components", help="comma separated, e.g. C1,C2 (base form, then the ladder if needed)")
+    p.add_argument("--run", nargs="+", metavar="NAME:VARIANT",
+                   help="one or more pairs, e.g. C1:base C2:stateless (run each pair in its own process)")
     p.add_argument("--merge", action="store_true")
     p.add_argument("--out", default=os.path.abspath(MERGED))
     args = p.parse_args(argv)
-    if args.components:
-        run_components(args.components.split(","), args.work)
+    if args.run:
+        run_pairs([tuple(tok.split(":", 1)) for tok in args.run], args.work)
     if args.merge:
         merge(args.work, args.out)
 
