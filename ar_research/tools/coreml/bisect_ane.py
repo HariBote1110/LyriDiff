@@ -515,7 +515,7 @@ def build_component(text_model, name, variant):
     no_scatter = variant == "no_scatter"
     module = LayerStack(text_model, layers, max_len, stateless=stateless or no_scatter, split_head=split,
                         no_scatter=no_scatter).half().eval()
-    return module, module.input_specs(DECODE_T), module.state_specs(), not stateless
+    return module, module.input_specs(DECODE_T), module.state_specs(), not (stateless or no_scatter)
 
 
 def run_one(text_model, name, variant, work=WORK):
