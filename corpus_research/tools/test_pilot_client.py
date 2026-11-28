@@ -617,3 +617,53 @@ def test_main_exit_code_is_0_without_429_stop(server, tmp_path):
     code = tc.main(["--base-url", server, "--model", "m", "--input", str(inp), "--output", str(out),
                     "--concurrency", "1"])
     assert code == 0
+
+
+class WallClock:
+    def __init__(self, now):
+        self.now = now
+
+    def __call__(self):
+        return self.now
+
+
+def test_gate_closes_at_deadline_and_records_why():
+    clock = FakeClock()
+    wall = WallClock(1500.0)
+    gate = tc.RequestGate(deadline=1600.0, wall_clock=wall, clock=clock, sleep=clock.sleep)
+    assert gate.acquire(1) is True
+    wall.now = 1600.0
+    assert gate.acquire(1) is False
+    assert gate.attempts == 1
+    assert gate.stopped == "deadline"
+
+
+def test_gate_deadline_is_checked_before_retries_post_again(monkeypatch):
+    clock = FakeClock()
+    wall = WallClock(1500.0)
+    gate = tc.RequestGate(deadline=1600.0, wall_clock=wall, clock=clock, sleep=clock.sleep)
+    posts = []
+
+    def fake_post(url, body, timeout, headers=None):
+        posts.append(1)
+        wall.now = 1700.0  # the deadline passes while the first attempt is in flight
+        raise tc.HttpStatusError(500, "synthetic")
+
+    monkeypatch.setattr(tc, "post_once", fake_post)
+    res = tc.request_with_retries("http://x", {}, 10, max_retries_5xx=3, gate=gate)
+    assert len(posts) == 1
+    assert res["attempts"] == 1
+    assert gate.stopped == "deadline"
+
+
+def test_run_with_past_deadline_sends_nothing(server, tmp_path):
+    import time as _time
+    inp, out = tmp_path / "in.jsonl", tmp_path / "out.jsonl"
+    write_input(inp, [song(1), song(2)])
+    summary = tc.run(server, "m", str(inp), str(out), concurrency=1, limit=None, max_tokens=50, timeout=10,
+                     extra_body=None, deadline=_time.time() - 1)
+    assert summary["http_attempts"] == 0
+    assert summary["not_sent"] == 2
+    assert summary["stopped"] == "deadline"
+    assert not out.exists() or out.stat().st_size == 0
+    assert FakeHandler.hits == []
