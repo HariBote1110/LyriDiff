@@ -18,7 +18,9 @@ import time
 import urllib.error
 import urllib.request
 from concurrent.futures import ThreadPoolExecutor
+from datetime import datetime, time as dtime, timedelta
 from pathlib import Path
+from zoneinfo import ZoneInfo
 
 HERE = Path(__file__).resolve().parent
 sys.path.insert(0, str(HERE.parents[1] / "teacher_research" / "tools"))
@@ -39,6 +41,20 @@ THOUGHT_BLOCK_RE = re.compile(r"<thought>(.*?)</thought>", re.DOTALL)
 CHARS_PER_INPUT_TOKEN = 2.5
 GATE_WINDOW_S = 60.0
 GATE_POLL_S = 1.0
+QUOTA_TZ = ZoneInfo("America/Los_Angeles")  # Gemini API quota days roll over at Pacific midnight
+QUOTA_MARGIN_S = 60.0  # no attempt is admitted in the last minute of a quota day
+
+
+def quota_window(now):
+    """Return (quota day, deadline epoch) for the Pacific quota day containing `now`.
+
+    The deadline is the next Pacific midnight minus QUOTA_MARGIN_S. A pass that admits its
+    attempts only before the deadline sends every attempt on that quota day.
+    """
+    local = datetime.fromtimestamp(now, QUOTA_TZ)
+    day = local.date()
+    next_midnight = datetime.combine(day + timedelta(days=1), dtime(0, 0), tzinfo=QUOTA_TZ)
+    return day.isoformat(), next_midnight.timestamp() - QUOTA_MARGIN_S
 
 
 def load_done(path):
@@ -177,7 +193,7 @@ class RequestGate:
     """Thread-safe pacing and stop conditions, counting every HTTP attempt (failed ones included)."""
 
     def __init__(self, max_rpm=None, max_input_tpm=None, max_requests=None, stop_on_429=False,
-                 clock=time.monotonic, sleep=time.sleep):
+                 clock=time.monotonic, sleep=time.sleep, deadline=None, wall_clock=time.time):
         if max_rpm is not None and max_rpm <= 0:
             raise ValueError("max_rpm must be positive")
         if max_input_tpm is not None and max_input_tpm <= 0:
@@ -186,10 +202,12 @@ class RequestGate:
         self.max_input_tpm = max_input_tpm
         self.max_requests = max_requests
         self.stop_on_429 = stop_on_429
+        self.deadline = deadline  # epoch seconds; no attempt is admitted at or after it
         self.attempts = 0
         self.stopped = None
         self._clock = clock
         self._sleep = sleep
+        self._wall = wall_clock
         self._lock = threading.Lock()
         self._window = []  # (time, tokens) of granted attempts, oldest first
 
@@ -210,6 +228,9 @@ class RequestGate:
         while True:
             with self._lock:
                 if self.stopped is not None:
+                    return False
+                if self.deadline is not None and self._wall() >= self.deadline:
+                    self.stopped = "deadline"
                     return False
                 if self.max_requests is not None and self.attempts >= self.max_requests:
                     self.stopped = "max_requests"
@@ -304,7 +325,7 @@ def translate_one(url, song, model, max_tokens, timeout, extra_body, api_key=Non
 def run(base_url, model, input_path, output_path, concurrency=4, limit=None, max_tokens=4096,
         timeout=600, extra_body=None, endpoint_path=DEFAULT_ENDPOINT_PATH, api_key_file=None,
         max_retries_429=8, max_retries_5xx=1, max_rpm=None, max_input_tpm=None, max_requests=None,
-        stop_on_429=False):
+        stop_on_429=False, deadline=None):
     url = base_url.rstrip("/") + endpoint_path
     api_key = read_api_key(api_key_file) if api_key_file else None
     done = load_done(output_path)
@@ -318,9 +339,9 @@ def run(base_url, model, input_path, output_path, concurrency=4, limit=None, max
         pending = pending[:limit]
 
     gate = None
-    if any(v is not None for v in (max_rpm, max_input_tpm, max_requests)) or stop_on_429:
+    if any(v is not None for v in (max_rpm, max_input_tpm, max_requests, deadline)) or stop_on_429:
         gate = RequestGate(max_rpm=max_rpm, max_input_tpm=max_input_tpm, max_requests=max_requests,
-                           stop_on_429=stop_on_429)
+                           stop_on_429=stop_on_429, deadline=deadline)
 
     lock = threading.Lock()
     counts = {"completed": 0, "ok": 0, "errors": 0, "prompt": 0, "completion": 0, "retries_429": 0,
@@ -403,6 +424,8 @@ def main(argv=None):
                         help="stop after this many HTTP attempts in total (default: off)")
     parser.add_argument("--stop-on-429", action="store_true",
                         help="stop the run at the first HTTP 429 and exit with status 3")
+    parser.add_argument("--deadline-epoch", type=float, default=None,
+                        help="admit no HTTP attempt at or after this epoch second (default: off)")
     args = parser.parse_args(argv)
     if args.max_rpm is not None and args.max_rpm <= 0:
         parser.error("--max-rpm must be positive")
@@ -418,7 +441,8 @@ def main(argv=None):
                   endpoint_path=args.endpoint_path, api_key_file=args.api_key_file,
                   max_retries_429=args.max_retries_429, max_retries_5xx=args.max_retries_5xx,
                   max_rpm=args.max_rpm, max_input_tpm=args.max_input_tpm,
-                  max_requests=args.max_requests, stop_on_429=args.stop_on_429)
+                  max_requests=args.max_requests, stop_on_429=args.stop_on_429,
+                  deadline=args.deadline_epoch)
     return 3 if summary["stopped"] == "429" else 0
 
 
