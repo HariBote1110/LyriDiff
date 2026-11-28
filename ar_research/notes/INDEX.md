@@ -1,3 +1,3 @@
 - [stage0-zeroshot-run.md](stage0-zeroshot-run.md) — ステージ0の結果（2026-11-28、0 CU。user40 chrF: Gemma 4 E2B 36.05 が v2 35.28 を上回り、他の本命 3 つは 17〜24。目視でも Gemma 4 E2B が v2 より良いと判定）
-- [e2b-coreml-feasibility.md](e2b-coreml-feasibility.md) — Gemma 4 E2B を Core ML / ANE で動かせるか（2026-11-28 着手。仮説 H1〜H4 を計測前に記録）
+- [e2b-coreml-feasibility.md](e2b-coreml-feasibility.md) — Gemma 4 E2B を Core ML / ANE で動かせるか（2026-11-28。H1 採択。ANE には 1 演算も載らず全て CPU に落ちた（H2 未検証、H3 は単一モデルで不成立）。CPU の fp16 でも 1 曲 約 43 秒の推定）
 - `ar_research/tools/`: 事前学習済み AR（LM Studio, localhost）のゼロショット翻訳（zeroshot.py）、追加統計（extra_stats.py）、並列レビューページ（review_page.py）、ステージ0の一括実行（run_stage0.sh）。テストは各 `test_*.py`。

@@ -38,6 +38,56 @@ H4 の事前の見積もり: Transformer 層 18.5 億を 4bit で約 0.93GB、�
 2. Core ML に書き出す（prefill 用と 1 トークンのデコード用）。FP16 → 4bit の順。
 3. M4 で計測する: 読み込み時間、prefill 時間、デコードのトークン/秒、演算の実行先（`MLComputePlan`）、`CPU_AND_NE` / `CPU_AND_GPU` / `ALL` の比較、貪欲生成の一致。
 
+## 環境
+
+- Mac mini（Apple M4、RAM 34GB）、macOS（2026-11-28 時点のもの）。Python 3.12.13、torch 2.10.0、transformers 5.23.0、coremltools 9.0。
+- 重み: `google/gemma-4-E2B`（base、HF キャッシュの BF16）。テキスト部分のみ。BF16 → FP16 にキャストして変換。
+- 道具: `ar_research/tools/coreml/`（`e2b_step.py`・`host.py`・`check_real_parity.py`・`export_coreml.py`・`bench_coreml.py`・`run_matrix.sh`）。成果物は `/Volumes/ExtendSSD-W/LyriDiff/coreml_e2b/`。生データは `raw/e2b_coreml_matrix.json`。
+
 ## 結果
 
-（未計測）
+### 1. 書き出し向け PyTorch 実装（2026-11-28）
+
+- 縮小した乱数の構成（7 層、KV 共有・proportional RoPE・PLE・FFN 幅 2 倍の層あり、窓 4）で、HF 実装との最大絶対誤差は fp32 で 1.9e-6〜2.8e-6。1 トークンずつ、64 トークンまとめて、末尾を詰めた場合、窓の境界を越えた位置のいずれも同じ（窓を無効にした対照では 1.40 の差が出る）。
+- 実重み（BF16、CPU）: 固定の英文プロンプト 72 トークンに続く貪欲 32 トークンが、HF の `generate` と 32/32 一致。ピーク RSS 9.78GB。
+- 窓の規則（HF）: 位置 q から見えるキーは q−511〜q の 512 個（`masking_utils.py:88-95, 130-134`）。
+
+### 2. Core ML 変換と M4 での計測（2026-11-28）
+
+条件: キャッシュ長 L = 2048、decode（T=1）と prefill（T=64）を別モデル、compute_precision FP16。decode は 50 回の中央値（5 回の慣らし後）、prefill は 10 回の中央値。「1 曲の推定」は 10 × prefill + 500 × decode の推定値で、実測ではない。
+
+| 重み | 実行先の指定 | decode パッケージ | decode 中央値 / p90（ms） | トークン/秒 | prefill T=64（ms） | 実際の実行先（非 const の 4,611 演算） | 1 曲の推定（s） | 貪欲一致 /32 |
+|---|---|---|---|---|---|---|---|---|
+| fp16 | CPU_AND_NE | 4.56GB | 81.3 / 87.6 | 12.3 | 182 | **全て CPU** | 42.5 | 32 |
+| fp16 | CPU_AND_GPU | 4.56GB | 113.5 / 126.8 | 8.8 | 165 | 全て GPU | 58.4 | 32 |
+| fp16 | CPU_ONLY | 4.56GB | — | — | — | — | — | 32 |
+| int8 | CPU_AND_NE | 2.28GB | 82.3 / 84.6 | 12.2 | 186 | **全て CPU** | 43.0 | 32 |
+| int8 | CPU_AND_GPU | 2.28GB | 90.4 / 94.3 | 11.1 | 156 | 全て GPU | 46.8 | **0** |
+| int4b32 | CPU_AND_NE | 1.28GB | 失敗 | — | 失敗 | — | — | 失敗 |
+| int4b32 | CPU_AND_GPU | 1.28GB | 78.7 / 94.4 | 12.7 | 133 | 全て GPU | 40.7 | **1** |
+
+- 変換時のピーク RSS 16.9GB。読み込み（初回、コンパイル込み）は 7.6〜51.3 秒。
+- **ANE に載った演算は 0。** `CPU_AND_NE` を指定しても全演算が CPU に配置された。書き出しの終了時に一度 `MILCompilerForANE error: failed to compile ANE model using ANEF. Error=_ANECompiler : ANECCompile() FAILED.` が出ており、ANE 向けのコンパイルが失敗して CPU に黙って落ちたと見られる（どの部分が原因かは未特定）。
+- int4b32 の `CPU_AND_NE` は読み込み後に `This model was not loaded or compiled with the Core ML Framework.`（`Cannot get state`）で全段失敗。
+- 変換上の発見: `index_copy_` は変換できない。スライスのビューへの書き込みは変換されても state が更新されない。ルートバッファへの `index_put_((slot, 0, pos), kv)` で state が更新される。fp16 では BOS 位置の残差の二乗が 65,504 を超えて RMSNorm が NaN になるため、最大値で割ってから二乗する RMSNorm（数学的に同値）に置き換えた。
+
+### 仮説の判定
+
+| ID | 判定 | 根拠 |
+|---|---|---|
+| H1 | **採択**（32 トークンで確認。事前に置いた 64 トークンでは未確認） | fp16 の Core ML が CPU・GPU とも HF と 32/32 一致 |
+| H2 | **未検証** | ANE で一度も実行できていない。`CPU_AND_NE` の数値は CPU の数値 |
+| H3 | **単一モデルでは不成立**（棄却ではなく、原因未特定のまま保留） | 単一モデルは ANE 向けにコンパイルできず CPU に落ちた。容量・演算・形のどれが原因かは切り分けていない |
+| H4 | **未検証** | 4bit の品質が GPU で崩れた（1/32）。CPU での 4bit の品質は失敗で測れていない |
+
+### 読み取れること [未検証を含む]
+
+- ANE が使えなくても、CPU（fp16 / int8）の推定は 1 曲 43 秒前後で、1 分の予算に収まる見込み。ただし CPU を使い切る（電力・発熱・他の処理への影響は未計測）。
+- int8 は CPU では 32/32 なのに GPU では 0/32。量子化そのものの品質ではなく、GPU 側の数値（fp16 の溢れなど）の問題の可能性が高い [未検証]。int4b32 の GPU 1/32 も同じ原因かどうかは切り分けていない。
+
+## 次の一手 / 未検証事項
+
+1. ANE に載らない原因の切り分け: sliding 層 1 つ、full 層 1 つ（head_dim 512）、共有層 1 つ、lm_head（語彙 262,144）を別々に書き出し、それぞれが ANE に配置されるかを `MLComputePlan` で見る。
+2. 載る部品が分かったら、層をまとまりに分ける（コミュニティ版の 3 分割を参考）。
+3. 4bit の品質を CPU で測り、GPU の数値問題と切り分ける。PLE 表の 4bit 化の品質も別に測る（H4）。
+4. 実際の曲で時間を測る（推定ではなく）。
