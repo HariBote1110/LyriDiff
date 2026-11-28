@@ -114,11 +114,16 @@ def new_stats():
     }
 
 
-def run_selection(conn, ordered, held, detect, target=TARGET, cap=ARTIST_CAP):
-    """Walk `ordered` and return (accepted_records, stats). Records carry private _keys."""
+def run_selection(conn, ordered, held, detect, target=TARGET, cap=ARTIST_CAP, per_artist=None):
+    """Walk `ordered` and return (accepted_records, stats). Records carry private _keys.
+
+    `per_artist` (a Counter) carries the artist-cap counts of earlier walk segments and is
+    updated in place; omit it for a fresh walk.
+    """
     stats = new_stats()
     accepted = []
-    per_artist = Counter()
+    if per_artist is None:
+        per_artist = Counter()
     for tid in ordered:
         if len(accepted) >= target:
             break

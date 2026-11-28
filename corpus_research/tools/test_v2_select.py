@@ -75,11 +75,12 @@ def synthetic_order_rows():
 def test_continuation_in_chunks_equals_a_fresh_walk():
     conn = make_db(synthetic_order_rows())
     order = list(range(1, 43))
-    fresh, _ = run_selection(conn, order, HELD, fake_detect, target=25, cap=2)
-    chunked, state = walk_all(conn, order, target_total=25, budget=7)
+    # 10 artists with a cap of 2 allow at most 20 songs
+    fresh, _ = run_selection(conn, order, HELD, fake_detect, target=20, cap=2)
+    chunked, state = walk_all(conn, order, target_total=20, budget=7)
     assert [r["id"] for r in chunked] == [r["id"] for r in fresh]
-    assert len(chunked) == 25
-    assert state["accepted"] == 25
+    assert len(chunked) == 20
+    assert state["accepted"] == 20
 
 
 def test_continuation_reproduces_the_first_walk_as_a_prefix():
