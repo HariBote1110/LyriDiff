@@ -130,8 +130,10 @@ class LayerStack(nn.Module):
     subset uses (sliding, full) are present.
     """
 
-    def __init__(self, text_model, layer_indices, max_len, *, stateless=False, split_head=False):
+    def __init__(self, text_model, layer_indices, max_len, *, stateless=False, split_head=False, no_scatter=False):
         super().__init__()
+        if no_scatter and (not stateless or len(layer_indices) != 1):
+            raise ValueError("no_scatter needs stateless=True and exactly one layer")
         config = text_model.config
         full = E2BStep.from_hf(text_model, text_model.embed_tokens.weight, max_len=max_len)
         self.layers = nn.ModuleList([full.layers[i] for i in layer_indices])
@@ -140,6 +142,7 @@ class LayerStack(nn.Module):
         self.trace_T = None  # set by convert_component: a Python int keeps T out of the traced graph
         self.stateless = stateless
         self.split_head = split_head
+        self.no_scatter = no_scatter
         self.num_layers = len(self.layers)
         self.ple_dim = int(config.hidden_size_per_layer_input)
         self.hidden = int(config.hidden_size)
@@ -203,15 +206,22 @@ class LayerStack(nn.Module):
             ("sin_s", (1, T, head_s), f),
             ("cos_f", (1, T, head_f), f),
             ("sin_f", (1, T, head_f), f),
-            ("mask_s", (1, 1, T, self.max_len), f),
-            ("mask_f", (1, 1, T, self.max_len), f),
+            ("mask_s", (1, 1, T, self.mask_len), f),
+            ("mask_f", (1, 1, T, self.mask_len), f),
             ("write_pos", (1,), np.int32),
         ]
         if self.stateless:
             specs += [(n, s, f) for n, s in self.cache_specs()]
         return specs
 
+    @property
+    def mask_len(self):
+        # no_scatter attends over the cache plus the new token, so its masks have one extra slot.
+        return self.max_len + 1 if self.no_scatter else self.max_len
+
     def output_names(self):
+        if self.no_scatter:
+            return ["h_out", "k_sliding_new", "v_sliding_new"]
         return ["h_out"] + [f"{n}_out" for n in self._written] if self.stateless else ["h_out"]
 
     def reset_state(self):
@@ -234,12 +244,41 @@ class LayerStack(nn.Module):
             else:
                 cos, sin, mask, t = cos_s, sin_s, mask_s, "sliding"
             k_name, v_name = f"k_{t}", f"v_{t}"
+            if self.no_scatter:
+                h, k_new, v_new = self._layer_no_scatter(j, layer, h, ple[:, :, j, :], cos, sin, mask,
+                                                         store[k_name], store[v_name], T)
+                continue
             h, k_cache, v_cache = self._layer(j, layer, h, ple[:, :, j, :], cos, sin, mask, write_index,
                                               store[k_name], store[v_name], T)
             store[k_name], store[v_name] = k_cache, v_cache
+        if self.no_scatter:
+            return h, k_new, v_new  # the host writes k_new and v_new into its cache at write_pos
         if self.stateless:
             return (h, *[store[n] for n in self._written])
         return h
+
+    def _layer_no_scatter(self, j, layer, h, ple_j, cos, sin, mask, k_cache, v_cache, T):
+        """One KV-producing layer with no cache update: attend over concat(cache_in, new kv), return the new kv."""
+        x = layer.input_layernorm(h)
+        q = layer.q_norm(layer.q_proj(x).view(1, T, -1, layer.head_dim))
+        q = _rope(q, cos, sin).transpose(1, 2)
+        k = layer.k_norm(layer.k_proj(x).view(1, T, 1, layer.head_dim))
+        k = _rope(k, cos, sin).transpose(1, 2)
+        v = layer.v_norm(layer.v_proj(x).view(1, T, 1, layer.head_dim)).transpose(1, 2)
+        k_all = torch.cat([k_cache[0:1], k], dim=2)  # [1, 1, L + T, D]
+        v_all = torch.cat([v_cache[0:1], v], dim=2)
+        scores = torch.matmul(q, k_all.transpose(-1, -2)) + mask
+        probs = torch.softmax(scores.float(), dim=-1).to(q.dtype)
+        attn = torch.matmul(probs, v_all).transpose(1, 2).reshape(1, T, -1)
+        h = h + layer.post_attention_layernorm(layer.o_proj(attn))
+        residual = h
+        h = residual + layer.post_feedforward_layernorm(layer.mlp(layer.pre_feedforward_layernorm(residual)))
+        residual = h
+        g = self.act_fn(layer.per_layer_input_gate(h)) * ple_j
+        g = layer.post_per_layer_input_norm(layer.per_layer_projection(g))
+        h = residual + g
+        h = h * layer.layer_scalar
+        return h, k, v
 
     def _layer(self, j, layer, h, ple_j, cos, sin, mask, write_index, k_cache, v_cache, T):
         x = layer.input_layernorm(h)
@@ -473,7 +512,9 @@ def build_component(text_model, name, variant):
         module = PleContext(text_model).half().eval()
         return module, module.input_specs(DECODE_T), [], False
     layers = COMPONENT_LAYERS[name]
-    module = LayerStack(text_model, layers, max_len, stateless=stateless, split_head=split).half().eval()
+    no_scatter = variant == "no_scatter"
+    module = LayerStack(text_model, layers, max_len, stateless=stateless or no_scatter, split_head=split,
+                        no_scatter=no_scatter).half().eval()
     return module, module.input_specs(DECODE_T), module.state_specs(), not stateless
 
 
