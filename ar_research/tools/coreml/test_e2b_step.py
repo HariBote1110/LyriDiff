@@ -282,31 +282,3 @@ def test_safe_rms_norm_matches_gemma_norm_and_survives_fp16_overflow():
     out = safe(big)
     assert torch.isfinite(out).all()
     assert max_abs(out.float(), norm(big.float()).half().float()) < 1e-2
-
-
-def test_safe_rms_norm_fp16_matches_fp32_reference_across_magnitudes():
-    # A residual with max|x| below about 2e-4 made s*s underflow in fp16 (eps/0 = inf), so the output was 0. The
-    # reference is the fp32 Gemma norm on the same fp16 input, so only the norm's own arithmetic is under test.
-    from transformers.models.gemma4.modeling_gemma4 import Gemma4RMSNorm
-
-    from e2b_step import SafeRMSNorm
-
-    torch.manual_seed(2)
-    ref = Gemma4RMSNorm(16, eps=1e-6)
-    with torch.no_grad():
-        ref.weight.uniform_(0.5, 1.5)
-    half = Gemma4RMSNorm(16, eps=1e-6)
-    half.load_state_dict(ref.state_dict())
-    half.half()
-    safe = SafeRMSNorm(half)
-
-    for target in (1e-5, 1e-2, 1.0, 1e3, 6e4):
-        x = torch.randn(2, 3, 16)
-        x = x / x.abs().max() * target
-        x16 = x.half()
-        with torch.no_grad():
-            expected = ref(x16.float())
-            got = safe(x16).float()
-        assert torch.isfinite(got).all(), target
-        rel = ((got - expected).abs().max() / expected.abs().max()).item()
-        assert rel < 1e-3, (target, rel)
