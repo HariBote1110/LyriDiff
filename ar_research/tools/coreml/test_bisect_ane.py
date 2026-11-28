@@ -16,6 +16,7 @@ sys.path.insert(0, os.path.dirname(os.path.abspath(__file__)))
 
 from test_e2b_step import MAX_LEN, build_model  # noqa: E402
 import bisect_ane as ba  # noqa: E402
+import host  # noqa: E402
 import export_coreml as ex  # noqa: E402
 from test_e2b_step import SEQ  # noqa: E402
 
@@ -197,3 +198,42 @@ def test_variant_ladder_per_component_follows_the_decided_order():
     assert ba.variant_ladder("C4") == ["stateless", "split_head", "max_len_512"]
     assert ba.variant_ladder("C5") == ["vocab_slices_4", "vocab_slices_8"]
     assert ba.variant_ladder("C6") == []
+
+
+def test_no_scatter_layer_with_host_cache_write_matches_stateful_layer_over_three_steps():
+    # v5: the layer never writes a cache. It attends over concat(cache_in, new kv) and returns only the new k and v,
+    # and the host writes them. Over three steps this must equal the stateful layer (fp32, tiny config).
+    model = build_model()
+    text = model.model
+    stateful = ba.LayerStack(text, [0], MAX_LEN).eval()
+    no_scatter = ba.LayerStack(text, [0], MAX_LEN, stateless=True, no_scatter=True).eval()
+    stateful.reset_state()
+    head_dim = int(text.layers[0].self_attn.head_dim)
+    k_host = torch.zeros(1, 1, MAX_LEN, head_dim)
+    v_host = torch.zeros(1, 1, MAX_LEN, head_dim)
+    rng = np.random.default_rng(4)
+    for pos in range(3):
+        d = ex.numpy_step_inputs([SEQ[pos]], pos, 1, MAX_LEN, ex.numpy_tables(text), model.config, np.float32)
+        ple = (rng.standard_normal((1, 1, 1, model.config.hidden_size_per_layer_input)) * 0.5).astype(np.float32)
+        base = {"h": d["inputs_embeds"], "ple": ple, "cos_s": d["cos_s"], "sin_s": d["sin_s"],
+                "cos_f": d["cos_f"], "sin_f": d["sin_f"], "mask_f": d["mask_f"],
+                "write_pos": d["write_pos"]}
+        as_t = {k: torch.from_numpy(np.ascontiguousarray(v)) for k, v in base.items()}
+        ref = stateful(as_t["h"], as_t["ple"], as_t["cos_s"], as_t["sin_s"], as_t["cos_f"], as_t["sin_f"],
+                       torch.from_numpy(d["mask_s"]), as_t["mask_f"], as_t["write_pos"])
+        # The cache slot at pos is not yet written in the host cache, so hide it; the new token is the last slot.
+        mask = d["mask_s"].copy()
+        mask[..., pos] = host.MASK_VALUE
+        mask = np.concatenate([mask, np.zeros(mask.shape[:-1] + (1,), dtype=mask.dtype)], axis=-1)
+        h_new, k_new, v_new = no_scatter(
+            as_t["h"], as_t["ple"], as_t["cos_s"], as_t["sin_s"], as_t["cos_f"], as_t["sin_f"],
+            torch.from_numpy(mask), torch.from_numpy(np.concatenate(
+                [d["mask_f"], np.zeros(d["mask_f"].shape[:-1] + (1,), dtype=d["mask_f"].dtype)], axis=-1)),
+            as_t["write_pos"], k_host, v_host)
+        assert max_abs_diff(h_new, ref) < 1e-4, pos
+        k_host[0, 0, pos] = k_new[0, 0, 0]
+        v_host[0, 0, pos] = v_new[0, 0, 0]
+
+
+def max_abs_diff(a, b):
+    return float((a - b).abs().max())
