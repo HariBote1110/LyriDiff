@@ -1,0 +1,750 @@
+{
+  "reference": {
+    "prompt_text": "The weather report said rain would reach the western hills by noon, so the commuters at the old station pulled up their collars and checked the departure board again. A regional train was running twelve minutes late because of a signal fault near the river bridge, and a woman with two suitcases asked the ticket clerk whether the next service would still reach the coast before dark.",
+    "prompt_ids": [
+      2,
+      818,
+      7606,
+      2072,
+      1176,
+      6927,
+      1093,
+      5370,
+      506,
+      16425,
+      26607,
+      684,
+      37170,
+      236764,
+      834,
+      506,
+      124369,
+      657,
+      506,
+      2255,
+      6410,
+      16630,
+      872,
+      910,
+      138361,
+      532,
+      15593,
+      506,
+      27197,
+      3905,
+      1570,
+      236761,
+      562,
+      10969,
+      2519,
+      691,
+      4710,
+      22778,
+      4310,
+      5226,
+      1547,
+      529,
+      496,
+      6953,
+      12866,
+      3541,
+      506,
+      8858,
+      11825,
+      236764,
+      532,
+      496,
+      3875,
+      607,
+      1156,
+      191229,
+      4733,
+      506,
+      15049,
+      32096,
+      3363,
+      506,
+      2148,
+      2509,
+      1093,
+      2036,
+      5370,
+      506,
+      9383,
+      1680,
+      4996,
+      236761
+    ],
+    "n_new": 32,
+    "hf_bf16_ids": [
+      108,
+      818,
+      6410,
+      691,
+      496,
+      115565,
+      529,
+      4588,
+      236764,
+      607,
+      1331,
+      48810,
+      531,
+      4682,
+      506,
+      1774,
+      2519,
+      531,
+      506,
+      9383,
+      236761,
+      669,
+      15049,
+      32096,
+      691,
+      13181,
+      16329,
+      506,
+      16677,
+      532,
+      44945,
+      861
+    ],
+    "eager_fp16_ids": [
+      108,
+      818,
+      6410,
+      691,
+      496,
+      115565,
+      529,
+      4588,
+      236764,
+      607,
+      1331,
+      48810,
+      531,
+      4682,
+      506,
+      1774,
+      2519,
+      531,
+      506,
+      9383,
+      236761,
+      669,
+      15049,
+      32096,
+      691,
+      13181,
+      16329,
+      506,
+      16677,
+      532,
+      44945,
+      861
+    ],
+    "eager_vs_hf_bf16": {
+      "matches": 32,
+      "n": 32,
+      "first_divergence": null
+    }
+  },
+  "settings": {
+    "cache_len": 2048,
+    "prefill_T": 64,
+    "n_new": 32,
+    "decode_calls": 50,
+    "prefill_calls": 10,
+    "song_prompt_tokens": 640,
+    "song_decode_tokens": 500
+  },
+  "cells": [
+    {
+      "variant": "fp16",
+      "compute_units": "CPU_AND_GPU",
+      "greedy_only": false,
+      "errors": [],
+      "sizes_gb": {
+        "decode_mlpackage": 4.561485261,
+        "prefill_mlpackage": 4.561494267,
+        "decode_mlmodelc": 4.561458052,
+        "prefill_mlmodelc": 4.561473132
+      },
+      "load_s": {
+        "decode_first": 43.26398579099987,
+        "decode_second": 56.932278707998194,
+        "prefill_first": 69.72601995800142,
+        "prefill_second": 56.07322108399967
+      },
+      "compute_plan_decode": {
+        "ops_all": {
+          "unknown": 4239,
+          "GPU": 4611
+        },
+        "ops_non_const": {
+          "GPU": 4611
+        },
+        "cost_share": {
+          "NE": 0.0,
+          "GPU": 1.0,
+          "CPU": 0.0,
+          "unknown": 0.0
+        },
+        "total_ops": 8850
+      },
+      "decode": {
+        "median_ms": 113.53320800117217,
+        "p90_ms": 126.79002920085622,
+        "n": 50,
+        "tokens_per_s": 8.807995630579518
+      },
+      "prefill": {
+        "median_ms": 165.39581250071933,
+        "p90_ms": 166.0633792005683,
+        "n": 10
+      },
+      "estimated_song_s": 58.42056212559328,
+      "estimate_note": "estimate from medians: 10 x prefill + 500 x decode, not a measured song",
+      "greedy": {
+        "tokens": [
+          108,
+          818,
+          6410,
+          691,
+          496,
+          115565,
+          529,
+          4588,
+          236764,
+          607,
+          1331,
+          48810,
+          531,
+          4682,
+          506,
+          1774,
+          2519,
+          531,
+          506,
+          9383,
+          236761,
+          669,
+          15049,
+          32096,
+          691,
+          13181,
+          16329,
+          506,
+          16677,
+          532,
+          44945,
+          861
+        ],
+        "vs_hf_bf16": {
+          "matches": 32,
+          "n": 32,
+          "first_divergence": null
+        },
+        "vs_eager_fp16": {
+          "matches": 32,
+          "n": 32,
+          "first_divergence": null
+        }
+      },
+      "peak_rss_gb": 10.601365504
+    },
+    {
+      "variant": "fp16",
+      "compute_units": "CPU_AND_NE",
+      "greedy_only": false,
+      "errors": [],
+      "sizes_gb": {
+        "decode_mlpackage": 4.561485261,
+        "prefill_mlpackage": 4.561494267,
+        "decode_mlmodelc": 4.561458052,
+        "prefill_mlmodelc": 4.561473132
+      },
+      "load_s": {
+        "decode_first": 51.34118833399771,
+        "decode_second": 33.185077832997194,
+        "prefill_first": 48.220766708000156,
+        "prefill_second": 49.69854029199996
+      },
+      "compute_plan_decode": {
+        "ops_all": {
+          "unknown": 4239,
+          "CPU": 4611
+        },
+        "ops_non_const": {
+          "CPU": 4611
+        },
+        "cost_share": {
+          "NE": 0.0,
+          "GPU": 0.0,
+          "CPU": 1.0,
+          "unknown": 0.0
+        },
+        "total_ops": 8850
+      },
+      "decode": {
+        "median_ms": 81.29102099883312,
+        "p90_ms": 87.5502453007357,
+        "n": 50,
+        "tokens_per_s": 12.30148161153437
+      },
+      "prefill": {
+        "median_ms": 182.3681879996002,
+        "p90_ms": 184.80473809795512,
+        "n": 10
+      },
+      "estimated_song_s": 42.46919237941256,
+      "estimate_note": "estimate from medians: 10 x prefill + 500 x decode, not a measured song",
+      "greedy": {
+        "tokens": [
+          108,
+          818,
+          6410,
+          691,
+          496,
+          115565,
+          529,
+          4588,
+          236764,
+          607,
+          1331,
+          48810,
+          531,
+          4682,
+          506,
+          1774,
+          2519,
+          531,
+          506,
+          9383,
+          236761,
+          669,
+          15049,
+          32096,
+          691,
+          13181,
+          16329,
+          506,
+          16677,
+          532,
+          44945,
+          861
+        ],
+        "vs_hf_bf16": {
+          "matches": 32,
+          "n": 32,
+          "first_divergence": null
+        },
+        "vs_eager_fp16": {
+          "matches": 32,
+          "n": 32,
+          "first_divergence": null
+        }
+      },
+      "peak_rss_gb": 9.999302656
+    },
+    {
+      "variant": "fp16",
+      "compute_units": "CPU_ONLY",
+      "greedy_only": true,
+      "errors": [],
+      "sizes_gb": {
+        "decode_mlpackage": 4.561485261,
+        "prefill_mlpackage": 4.561494267,
+        "decode_mlmodelc": 4.561458052,
+        "prefill_mlmodelc": 4.561473132
+      },
+      "load_s": {
+        "decode_first": 49.99413704199833,
+        "decode_second": 44.73918000000049,
+        "prefill_first": 51.18847854200067,
+        "prefill_second": 52.667564125000354
+      },
+      "greedy": {
+        "tokens": [
+          108,
+          818,
+          6410,
+          691,
+          496,
+          115565,
+          529,
+          4588,
+          236764,
+          607,
+          1331,
+          48810,
+          531,
+          4682,
+          506,
+          1774,
+          2519,
+          531,
+          506,
+          9383,
+          236761,
+          669,
+          15049,
+          32096,
+          691,
+          13181,
+          16329,
+          506,
+          16677,
+          532,
+          44945,
+          861
+        ],
+        "vs_hf_bf16": {
+          "matches": 32,
+          "n": 32,
+          "first_divergence": null
+        },
+        "vs_eager_fp16": {
+          "matches": 32,
+          "n": 32,
+          "first_divergence": null
+        }
+      },
+      "peak_rss_gb": 9.590308864
+    },
+    {
+      "variant": "int4b32",
+      "compute_units": "CPU_AND_GPU",
+      "greedy_only": false,
+      "errors": [],
+      "sizes_gb": {
+        "decode_mlpackage": 1.284798424,
+        "prefill_mlpackage": 1.284807409,
+        "decode_mlmodelc": 1.284781372,
+        "prefill_mlmodelc": 1.284796441
+      },
+      "load_s": {
+        "decode_first": 12.025236041001335,
+        "decode_second": 13.435414625000703,
+        "prefill_first": 12.767414500001905,
+        "prefill_second": 12.073685374998604
+      },
+      "compute_plan_decode": {
+        "ops_all": {
+          "unknown": 4239,
+          "GPU": 4611
+        },
+        "ops_non_const": {
+          "unknown": 277,
+          "GPU": 4611
+        },
+        "cost_share": {
+          "NE": 0.0,
+          "GPU": 1.0,
+          "CPU": 0.0,
+          "unknown": 0.0
+        },
+        "total_ops": 8850
+      },
+      "decode": {
+        "median_ms": 78.67806249851128,
+        "p90_ms": 94.36693309799011,
+        "n": 50,
+        "tokens_per_s": 12.710023203976606
+      },
+      "prefill": {
+        "median_ms": 133.35322850070952,
+        "p90_ms": 145.14427950234676,
+        "n": 10
+      },
+      "estimated_song_s": 40.672563534262736,
+      "estimate_note": "estimate from medians: 10 x prefill + 500 x decode, not a measured song",
+      "greedy": {
+        "tokens": [
+          108,
+          236913,
+          236777,
+          236858,
+          236757,
+          711,
+          2889,
+          2130,
+          668,
+          1176,
+          236761,
+          999,
+          1509,
+          236858,
+          236751,
+          496,
+          1440,
+          1595,
+          531,
+          817,
+          1827,
+          108,
+          818,
+          3875,
+          6976,
+          657,
+          1116,
+          4526,
+          236761,
+          999,
+          236777,
+          236858
+        ],
+        "vs_hf_bf16": {
+          "matches": 1,
+          "n": 32,
+          "first_divergence": 1
+        },
+        "vs_eager_fp16": {
+          "matches": 1,
+          "n": 32,
+          "first_divergence": 1
+        }
+      },
+      "peak_rss_gb": 5.933023232
+    },
+    {
+      "variant": "int4b32",
+      "compute_units": "CPU_AND_NE",
+      "greedy_only": false,
+      "errors": [
+        {
+          "stage": "compiled_size_decode",
+          "error_class": "Exception",
+          "message": "This model was not loaded or compiled with the Core ML Framework."
+        },
+        {
+          "stage": "compiled_size_prefill",
+          "error_class": "Exception",
+          "message": "This model was not loaded or compiled with the Core ML Framework."
+        },
+        {
+          "stage": "compute_plan_decode",
+          "error_class": "Exception",
+          "message": "This model was not loaded or compiled with the Core ML Framework."
+        },
+        {
+          "stage": "decode_timing",
+          "error_class": "Exception",
+          "message": "This model was not loaded with the Core ML Framework. Cannot get state."
+        },
+        {
+          "stage": "prefill_timing",
+          "error_class": "Exception",
+          "message": "This model was not loaded with the Core ML Framework. Cannot get state."
+        },
+        {
+          "stage": "greedy",
+          "error_class": "Exception",
+          "message": "This model was not loaded with the Core ML Framework. Cannot get state."
+        }
+      ],
+      "sizes_gb": {
+        "decode_mlpackage": 1.284798424,
+        "prefill_mlpackage": 1.284807409
+      },
+      "load_s": {
+        "decode_first": 7.576934875000006,
+        "decode_second": 7.671714415999304,
+        "prefill_first": 8.840465125002083,
+        "prefill_second": 8.534336917000473
+      },
+      "peak_rss_gb": 0.59826176
+    },
+    {
+      "variant": "int8",
+      "compute_units": "CPU_AND_GPU",
+      "greedy_only": false,
+      "errors": [],
+      "sizes_gb": {
+        "decode_mlpackage": 2.284492861,
+        "prefill_mlpackage": 2.284501861,
+        "decode_mlmodelc": 2.284475719,
+        "prefill_mlmodelc": 2.284490793
+      },
+      "load_s": {
+        "decode_first": 19.410760999999184,
+        "decode_second": 22.199874249999993,
+        "prefill_first": 28.55686174999937,
+        "prefill_second": 26.432197792000807
+      },
+      "compute_plan_decode": {
+        "ops_all": {
+          "unknown": 4239,
+          "GPU": 4611
+        },
+        "ops_non_const": {
+          "unknown": 277,
+          "GPU": 4611
+        },
+        "cost_share": {
+          "NE": 0.0,
+          "GPU": 1.0,
+          "CPU": 0.0,
+          "unknown": 0.0
+        },
+        "total_ops": 8850
+      },
+      "decode": {
+        "median_ms": 90.4472705005901,
+        "p90_ms": 94.26239200038253,
+        "n": 50,
+        "tokens_per_s": 11.05616559201171
+      },
+      "prefill": {
+        "median_ms": 155.52795800067543,
+        "p90_ms": 157.1122372024547,
+        "n": 10
+      },
+      "estimated_song_s": 46.7789148303018,
+      "estimate_note": "estimate from medians: 10 x prefill + 500 x decode, not a measured song",
+      "greedy": {
+        "tokens": [
+          0,
+          108,
+          818,
+          6410,
+          691,
+          496,
+          115565,
+          529,
+          4588,
+          236764,
+          607,
+          1331,
+          48810,
+          531,
+          4682,
+          506,
+          1774,
+          2519,
+          531,
+          506,
+          9383,
+          236761,
+          669,
+          15049,
+          32096,
+          691,
+          13181,
+          16329,
+          506,
+          16677,
+          532,
+          44945
+        ],
+        "vs_hf_bf16": {
+          "matches": 0,
+          "n": 32,
+          "first_divergence": 0
+        },
+        "vs_eager_fp16": {
+          "matches": 0,
+          "n": 32,
+          "first_divergence": 0
+        }
+      },
+      "peak_rss_gb": 5.739593728
+    },
+    {
+      "variant": "int8",
+      "compute_units": "CPU_AND_NE",
+      "greedy_only": false,
+      "errors": [],
+      "sizes_gb": {
+        "decode_mlpackage": 2.284492861,
+        "prefill_mlpackage": 2.284501861,
+        "decode_mlmodelc": 2.284475719,
+        "prefill_mlmodelc": 2.284490793
+      },
+      "load_s": {
+        "decode_first": 29.98367391699867,
+        "decode_second": 39.11157483400166,
+        "prefill_first": 38.127056999997876,
+        "prefill_second": 35.94093033399986
+      },
+      "compute_plan_decode": {
+        "ops_all": {
+          "unknown": 4239,
+          "CPU": 4611
+        },
+        "ops_non_const": {
+          "unknown": 277,
+          "CPU": 4611
+        },
+        "cost_share": {
+          "NE": 0.0,
+          "GPU": 0.0,
+          "CPU": 1.0,
+          "unknown": 0.0
+        },
+        "total_ops": 8850
+      },
+      "decode": {
+        "median_ms": 82.27554150107608,
+        "p90_ms": 84.61030890030088,
+        "n": 50,
+        "tokens_per_s": 12.15428038218285
+      },
+      "prefill": {
+        "median_ms": 185.59587500021735,
+        "p90_ms": 190.3929705011251,
+        "n": 10
+      },
+      "estimated_song_s": 42.99372950054021,
+      "estimate_note": "estimate from medians: 10 x prefill + 500 x decode, not a measured song",
+      "greedy": {
+        "tokens": [
+          108,
+          818,
+          6410,
+          691,
+          496,
+          115565,
+          529,
+          4588,
+          236764,
+          607,
+          1331,
+          48810,
+          531,
+          4682,
+          506,
+          1774,
+          2519,
+          531,
+          506,
+          9383,
+          236761,
+          669,
+          15049,
+          32096,
+          691,
+          13181,
+          16329,
+          506,
+          16677,
+          532,
+          44945,
+          861
+        ],
+        "vs_hf_bf16": {
+          "matches": 32,
+          "n": 32,
+          "first_divergence": null
+        },
+        "vs_eager_fp16": {
+          "matches": 32,
+          "n": 32,
+          "first_divergence": null
+        }
+      },
+      "peak_rss_gb": 10.827972608
+    }
+  ]
+}
