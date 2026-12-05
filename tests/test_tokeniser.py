@@ -222,3 +222,74 @@ def test_cli_runs_as_module():
     )
     assert result.returncode == 0, result.stderr
     assert "--model-prefix" in result.stdout
+
+
+# --- byte_fallback (v4 tokeniser: unseen characters become byte pieces instead of <unk>) ---
+
+BYTE_VOCAB = 600
+# Characters and script absent from the training fixtures above.
+UNSEEN_TEXT = "Ωmega ξ 🎵 鬱 ǅ"
+
+
+@pytest.fixture(scope="module")
+def byte_fallback_model(corpus, tmp_path_factory):
+    prefix = str(tmp_path_factory.mktemp("tok_bf") / "lyridiff")
+    train_tokeniser([str(corpus[0])], prefix, vocab_size=BYTE_VOCAB, byte_fallback=True)
+    return prefix
+
+
+def test_default_training_has_no_byte_pieces(model_prefix):
+    # Without byte_fallback, a byte piece is not in the vocabulary and maps to <unk>.
+    sp = spm.SentencePieceProcessor(model_file=model_prefix + ".model")
+    assert sp.piece_to_id("<0x00>") == UNK_ID
+    assert sp.piece_to_id("<0xE3>") == UNK_ID
+
+
+def test_byte_fallback_model_has_byte_pieces(byte_fallback_model):
+    sp = spm.SentencePieceProcessor(model_file=byte_fallback_model + ".model")
+    assert sp.piece_to_id("<0x00>") != UNK_ID
+    assert sp.piece_to_id("<0xFF>") != UNK_ID
+
+
+def test_byte_fallback_encodes_unseen_characters_without_unk(byte_fallback_model):
+    tok = Tokeniser(byte_fallback_model + ".model")
+    for text in [UNSEEN_TEXT, "zebra quartz ジャズ"]:
+        ids = tok.encode(text)
+        assert ids
+        assert UNK_ID not in ids, text
+        assert tok.decode(ids) == _normalised(text), text
+
+
+def test_without_byte_fallback_unseen_characters_become_unk(model_prefix):
+    tok = Tokeniser(model_prefix + ".model")
+    assert UNK_ID in tok.encode(UNSEEN_TEXT)
+
+
+def test_special_ids_are_fixed_with_byte_fallback(byte_fallback_model):
+    # Tokeniser's constructor raises if any special piece drifts from its fixed id.
+    tok = Tokeniser(byte_fallback_model + ".model")
+    assert tok.vocab_size <= BYTE_VOCAB
+    sp = spm.SentencePieceProcessor(model_file=byte_fallback_model + ".model")
+    assert sp.piece_to_id("<pad>") == PAD_ID
+    assert sp.piece_to_id("<unk>") == UNK_ID
+    assert sp.piece_to_id("<mask>") == MASK_ID
+    assert sp.piece_to_id("<sep>") == SEP_ID
+
+
+def test_cli_byte_fallback_flag(corpus, tmp_path, capsys):
+    path, _ = corpus
+    prefix = str(tmp_path / "cli_bf")
+    rc = main(["--input", str(path), "--model-prefix", prefix, "--vocab-size", str(BYTE_VOCAB),
+               "--byte-fallback"])
+    assert rc == 0
+    sp = spm.SentencePieceProcessor(model_file=prefix + ".model")
+    assert sp.piece_to_id("<0x00>") != UNK_ID
+
+
+def test_cli_byte_fallback_defaults_to_off(corpus, tmp_path, capsys):
+    path, _ = corpus
+    prefix = str(tmp_path / "cli_no_bf")
+    rc = main(["--input", str(path), "--model-prefix", prefix, "--vocab-size", str(BYTE_VOCAB)])
+    assert rc == 0
+    sp = spm.SentencePieceProcessor(model_file=prefix + ".model")
+    assert sp.piece_to_id("<0x00>") == UNK_ID
