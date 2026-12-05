@@ -1,0 +1,156 @@
+{
+ "tokeniser": {
+  "tok_v1": {
+   "vocab_size": 32000,
+   "byte_fallback": false,
+   "corpus_lines": 8638492,
+   "input_sentence_size": 6000000,
+   "num_threads": 8,
+   "character_coverage": 0.9995,
+   "sha256": "d6f10eb519bf1b2bead7baf3c424e55ed50348380ab0d878672deeff657f9b5e"
+  },
+  "tok_v4": {
+   "vocab_size": 32000,
+   "byte_fallback": true,
+   "corpus_lines": 11636988,
+   "input_sentence_size": 6000000,
+   "num_threads": 8,
+   "character_coverage": 0.9995,
+   "sha256": "8a981791f7bea2d4cbde96c3da6fb1f6760b5028bb0172c56ef0532a9d5c36cd"
+  }
+ },
+ "corpus_rule": {
+  "max_pairs_per_file": 1500000,
+  "seed": 0,
+  "reproduces_tok_v1_corpus_byte_identical": true,
+  "v4_pairs_kept": {
+   "jesc": [
+    1500493,
+    2783011
+   ],
+   "tatoeba": [
+    219347,
+    219347
+   ],
+   "kftt": [
+    332342,
+    332342
+   ],
+   "wikimatrix": [
+    767411,
+    767411
+   ],
+   "songs_v1_train": [
+    1499653,
+    1960338
+   ],
+   "songs_v2_train": [
+    1499248,
+    6020561
+   ]
+  }
+ },
+ "unknown_token_check": {
+  "user40_src": {
+   "v1": {
+    "tokens": 10769,
+    "unk_tokens": 0,
+    "mean_tokens_per_line": 7.0478
+   },
+   "v4": {
+    "tokens": 10693,
+    "unk_tokens": 0,
+    "mean_tokens_per_line": 6.998
+   }
+  },
+  "v1_test_en": {
+   "v1": {
+    "tokens": 174859,
+    "unk_tokens": 25,
+    "lines_with_unk": 25,
+    "mean_tokens_per_line": 8.4817,
+    "byte_piece_tokens": 0
+   },
+   "v4": {
+    "tokens": 173997,
+    "unk_tokens": 0,
+    "lines_with_unk": 0,
+    "mean_tokens_per_line": 8.4399,
+    "byte_piece_tokens": 194
+   }
+  },
+  "v1_test_ja": {
+   "v1": {
+    "tokens": 148452,
+    "unk_tokens": 139,
+    "lines_with_unk": 124,
+    "mean_tokens_per_line": 7.2008,
+    "byte_piece_tokens": 0
+   },
+   "v4": {
+    "tokens": 144434,
+    "unk_tokens": 0,
+    "lines_with_unk": 0,
+    "mean_tokens_per_line": 7.0059,
+    "byte_piece_tokens": 456
+   }
+  }
+ },
+ "bundles": {
+  "general_train": {
+   "n_songs": 4102111,
+   "n_lines": 4102111,
+   "n_src_tokens": 56569567,
+   "n_tgt_tokens": 48380006
+  },
+  "general_val": {
+   "n_songs": 4104,
+   "n_lines": 4104,
+   "n_src_tokens": 57311,
+   "n_tgt_tokens": 48700
+  },
+  "lyrics_train_d1": {
+   "n_songs": 52630,
+   "n_lines": 1960338,
+   "n_src_tokens": 16777374,
+   "n_tgt_tokens": 13855700
+  },
+  "lyrics_train_d4": {
+   "n_songs": 211762,
+   "n_lines": 7980899,
+   "n_src_tokens": 68222243,
+   "n_tgt_tokens": 56385201
+  },
+  "lyrics_val": {
+   "n_songs": 502,
+   "n_lines": 17754,
+   "n_src_tokens": 151260,
+   "n_tgt_tokens": 124811
+  },
+  "lyrics_test": {
+   "n_songs": 521,
+   "n_lines": 20616,
+   "n_src_tokens": 173997,
+   "n_tgt_tokens": 144434
+  }
+ },
+ "checks": {
+  "d4_lines": 7980899,
+  "d4_expected_v1_plus_v2_train_lines": 7980899,
+  "d4_equals_expected": true,
+  "v1_bundle_lines_match": {
+   "general_train": 4102111,
+   "general_val": 4104,
+   "lyrics_train": 1960338,
+   "lyrics_val": 17754,
+   "lyrics_test": 20616
+  },
+  "v4_val_and_test_lines_equal_v1": {
+   "general_val": true,
+   "lyrics_val": true,
+   "lyrics_test": true,
+   "general_train": true,
+   "lyrics_train_d1": true
+  }
+ }
+}
