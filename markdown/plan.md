@@ -644,7 +644,7 @@ $T sync $N s2 /content/ckpt/s2 /Volumes/ExtendSSD-W/LyriDiff/ckpt/s2 30 600 stop
 - **共通の条件（両腕で同じ）:**
   - トークナイザを作り直す。SentencePiece unigram、語彙 32,000、`byte_fallback` あり（語彙の穴 ⁇ をなくす）。学習用の文は、tok_v1 と同じ作り方で、歌詞を v1 + v2 から取る。
   - ① 一般対訳での土台は 1 本だけ学習し、両腕がその重みから始める（① はデータ量の比較の対象外。v1 と同じ設定、新しいトークナイザでスクラッチから）。
-  - ② は v2 のレシピ（64 行キャンバス、`window_stride` 16、`mix_general` 0.1、`p_no_context` 0.8、バッチ 16、学習率 1e-4、ウォームアップ 1,000、seed 0）。ステップ数は両腕で同じ（費用の見積もりのあとで、40,120 か 60,000 のどちらかに決めて記録する）。
+  - ② は v2 のレシピ（64 行キャンバス、`window_stride` 16、`mix_general` 0.1、`p_no_context` 0.8、バッチ 12、学習率 1e-4、ウォームアップ 1,000、seed 0）。ステップ数は両腕で同じ（費用の見積もりのあとで、40,120 か 60,000 のどちらかに決めて記録する）。
   - 評価は v2 / v3 と同じ（Mac mini の MPS、EMA の重み、ctx 16、サンプラ 128 ステップ。user40 の基準のある 38 曲と test 先頭 100 曲。`train_research/tools/compare_stats.py` と chrF / BLEU）。加えて ⁇ の行数を数える。
 - **腕:** D1 = 歌詞は v1 の train のみ（約 196 万行）。D4 = 歌詞は v1 + v2 の train（約 798 万行）。
 - **判定の基準:**
