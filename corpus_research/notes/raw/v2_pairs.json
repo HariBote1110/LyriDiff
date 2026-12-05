@@ -1,0 +1,92 @@
+{
+  "splits": {
+    "train": {
+      "songs_in": 147113,
+      "songs_kept": 146481,
+      "songs_no_segments": 3,
+      "segments": 159132,
+      "lines_in": 6042795,
+      "lines_kept": 6020561,
+      "song_reasons": {
+        "no_result": 0,
+        "http_error": 0,
+        "blocked": 318,
+        "unaligned": 311
+      },
+      "line_reasons": {
+        "empty": 0,
+        "identical": 20004,
+        "no_japanese": 1726,
+        "length_ratio": 239,
+        "repeated_char": 265,
+        "special": 0
+      }
+    },
+    "val": {
+      "songs_in": 1413,
+      "songs_kept": 1406,
+      "songs_no_segments": 0,
+      "segments": 1515,
+      "lines_in": 57903,
+      "lines_kept": 57702,
+      "song_reasons": {
+        "no_result": 0,
+        "http_error": 0,
+        "blocked": 4,
+        "unaligned": 3
+      },
+      "line_reasons": {
+        "empty": 0,
+        "identical": 183,
+        "no_japanese": 17,
+        "length_ratio": 1,
+        "repeated_char": 0,
+        "special": 0
+      }
+    },
+    "test": {
+      "songs_in": 1474,
+      "songs_kept": 1464,
+      "songs_no_segments": 0,
+      "segments": 1574,
+      "lines_in": 60865,
+      "lines_kept": 60697,
+      "song_reasons": {
+        "no_result": 0,
+        "http_error": 0,
+        "blocked": 5,
+        "unaligned": 5
+      },
+      "line_reasons": {
+        "empty": 0,
+        "identical": 149,
+        "no_japanese": 14,
+        "length_ratio": 1,
+        "repeated_char": 4,
+        "special": 0
+      }
+    }
+  },
+  "totals": {
+    "songs_in": 150000,
+    "songs_kept": 149351,
+    "songs_no_segments": 3,
+    "segments": 162221,
+    "lines_in": 6161563,
+    "lines_kept": 6138960,
+    "song_reasons": {
+      "no_result": 0,
+      "http_error": 0,
+      "blocked": 327,
+      "unaligned": 319
+    },
+    "line_reasons": {
+      "empty": 0,
+      "identical": 20336,
+      "no_japanese": 1757,
+      "length_ratio": 241,
+      "repeated_char": 269,
+      "special": 0
+    }
+  }
+}
