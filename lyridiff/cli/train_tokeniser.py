@@ -19,6 +19,8 @@ def _parser() -> argparse.ArgumentParser:
     parser.add_argument("--character-coverage", type=float, default=0.9995)
     parser.add_argument("--input-sentence-size", type=int, default=0)
     parser.add_argument("--num-threads", type=int, default=4)
+    parser.add_argument("--byte-fallback", action="store_true",
+                        help="encode characters missing from the vocabulary as byte pieces, not <unk>")
     return parser
 
 
@@ -31,6 +33,7 @@ def main(argv: list[str] | None = None) -> int:
         character_coverage=args.character_coverage,
         input_sentence_size=args.input_sentence_size,
         num_threads=args.num_threads,
+        byte_fallback=args.byte_fallback,
     )
     model_path = args.model_prefix + ".model"
     tokeniser = Tokeniser(model_path)

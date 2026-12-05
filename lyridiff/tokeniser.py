@@ -22,8 +22,12 @@ _MIN_SAMPLE_SIZE = 100
 
 def train_tokeniser(input_files: list[str], model_prefix: str, vocab_size: int = VOCAB_SIZE,
                     character_coverage: float = 0.9995, input_sentence_size: int = 0,
-                    num_threads: int = 4) -> None:
-    """Train a unigram SentencePiece model and write `<model_prefix>.model` and `.vocab`."""
+                    num_threads: int = 4, byte_fallback: bool = False) -> None:
+    """Train a unigram SentencePiece model and write `<model_prefix>.model` and `.vocab`.
+
+    With `byte_fallback`, characters missing from the vocabulary are encoded as byte pieces
+    (`<0x00>`..`<0xFF>`) instead of `<unk>`.
+    """
     if 0 < input_sentence_size <= _MIN_SAMPLE_SIZE:
         raise ValueError(
             f"input_sentence_size must be 0 or greater than {_MIN_SAMPLE_SIZE} (SentencePiece limit)"
@@ -47,6 +51,7 @@ def train_tokeniser(input_files: list[str], model_prefix: str, vocab_size: int =
         input_sentence_size=input_sentence_size,
         shuffle_input_sentence=input_sentence_size > 0,
         hard_vocab_limit=vocab_size >= _HARD_LIMIT_THRESHOLD,
+        byte_fallback=byte_fallback,
         num_threads=num_threads,
         minloglevel=2,
     )
