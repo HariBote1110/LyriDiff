@@ -656,6 +656,8 @@ $T sync $N s2 /content/ckpt/s2 /Volumes/ExtendSSD-W/LyriDiff/ckpt/s2 30 600 stop
 - **データ準備 [確認済]**（2026-12-05、`train_research/notes/raw/v4_data_prep.json`）: tok_v4（`/Volumes/ExtendSSD-W/LyriDiff/data/tok_v4/spm32k.model`、語彙 32,000、`byte_fallback` あり）。作り方は tok_v1 と同じ（一般対訳 4 種 + 歌詞、ファイルごとに 150 万対まで、seed 0。tok_v1 のコーパスをバイト一致で再現できることを確認）で、歌詞だけ v1 + v2 にした。未知語（⁇）は v1 test で tok_v1 の EN 25・JA 139 トークンから、tok_v4 では 0 になった。束は `/Volumes/ExtendSSD-W/LyriDiff/data/bundles_v4/`（general_train / general_val / lyrics_train_d1 1,960,338 行 / lyrics_train_d4 7,980,899 行 / lyrics_val / lyrics_test）。
 - **費用の見積もり [案]**（2026-12-05、残高 150.84 CU を `colab usage` で確認。A100 40GB は実測 6.73 CU/時）: ① 30,000 ステップ 約 22 CU（v1 の実測速度から）。② は 1 腕 40,120 ステップで約 32 CU（v2 の実績 32.2 CU）、60,000 ステップなら約 48 CU。合計は 40,120 ステップで約 87 CU（セットアップ等を含め 95〜100 CU）、60,000 ステップで約 118 CU（同 125〜130 CU）。セッション消失の前例（v3 で 9 CU）を踏まえ、40,120 ステップを推す。
 - **[決定]** 2026-12-05: ② は両腕とも 40,120 ステップで学習を始める（ユーザー「40,120 で始める」）。
+- **結果 [確認済]**（2026-12-06、`train_research/notes/v4-training-run.md`）: A100（9.59 CU/時）で完走、122.23 CU。chrF は user40 で D1 26.17 / D4 26.18、test 100 曲で D1 21.26 / D4 21.73。⁇ の行は両腕とも 0。
+- **計画の誤り [確認済]:** v2 は v1 ②（歌詞 8 行窓、バッチ 128、78,000 ステップ）の重みから始めていたが、この計画は v1 ② に当たる段を抜かした。両腕とも v2 より約 9 点低いのはこのためと見ている [未検証]。基準の字面では「データは効かない」（差 +0.5 未満）だが、学習量で頭打ちの条件での比較なので、判定には使わない [案]。次の手はユーザーと決める。
 
 ---
 
