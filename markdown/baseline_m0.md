@@ -31,3 +31,8 @@ Guardrail #5（同一手法系統で 2 回連続ベースライン未達 → ピ
 - チェックサム:
   - `holdout60_in.jsonl`: `f7ccc9f1fac73d98e75d20b67a087c9468f779d2a0c7f539468b915ebc8fc39e`
   - `holdout60.teacher.jsonl`: `13422ad227685bd8a65995f9d8c67d706b46478462756a62432d630bb91cd811`
+- **確定ベースライン D1（`v5_2_soup5050_best.pt` + `--preset quality_v2`）自動評価結果**（`data/eval/v5_2_d1_holdout60.jsonl`、60 曲 / 2,611 行、推論時間 573.0 秒）:
+  - 行数一致: **60 / 60（100%）**
+  - スコア: `chrF = 43.65` / `chrF++ (raw) = 34.89` / `BLEU(ja-mecab) = 40.14` / `BLEU(char) = 49.35`
+  - 表面欠陥: `empty = 0` / `repeated = 18` / `dup_punct = 0` / `bad_utf8_or_unk = 0` / `brackets = 2`
+
