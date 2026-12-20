@@ -109,6 +109,7 @@ cat > "${OUT_DIR}/run_v5_5_simpo.sh" <<EOF_RUN
 #!/usr/bin/env bash
 set -euo pipefail
 cd "$HOME/$1"
+export PYTHONPATH=.
 export PYTORCH_CUDA_ALLOC_CONF=expandable_segments:True
 
 reset_gpu() {
