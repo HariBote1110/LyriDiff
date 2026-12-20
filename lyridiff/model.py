@@ -45,11 +45,21 @@ class Attention(nn.Module):
         return self.o(out)
 
 
+from torch.utils.checkpoint import checkpoint as _ckpt
+
+
 def set_fused_attention(module: nn.Module, enabled: bool) -> None:
     """module 以下の全 Attention の fused を設定する。書き出しでは False にする。"""
     for m in module.modules():
         if isinstance(m, Attention):
             m.fused = enabled
+
+
+def set_gradient_checkpointing(module: nn.Module, enabled: bool) -> None:
+    """Enable or disable activation checkpointing on Encoder and Denoiser blocks."""
+    for m in module.modules():
+        if isinstance(m, (Encoder, Denoiser)):
+            m.grad_checkpoint = enabled
 
 
 class FFN(nn.Module):
@@ -98,11 +108,15 @@ class Encoder(nn.Module):
         self.pos = nn.Parameter(torch.empty(cfg.canvas.length, cfg.d))
         self.blocks = nn.ModuleList(EncoderBlock(cfg.d) for _ in range(cfg.enc_layers))
         self.ln_f = nn.LayerNorm(cfg.d, eps=LN_EPS)
+        self.grad_checkpoint = False
 
     def forward(self, src_ids: torch.Tensor) -> torch.Tensor:
         x = self.tok(src_ids) + self.pos  # (B, L, d)
         for blk in self.blocks:
-            x = blk(x)
+            if self.grad_checkpoint and self.training:
+                x = _ckpt(blk, x, use_reentrant=False)
+            else:
+                x = blk(x)
         return self.ln_f(x)
 
 
@@ -113,12 +127,16 @@ class Denoiser(nn.Module):
         self.pos = nn.Parameter(torch.empty(cfg.canvas.length, cfg.d))
         self.blocks = nn.ModuleList(DecoderBlock(cfg.d) for _ in range(cfg.dec_layers))
         self.ln_f = nn.LayerNorm(cfg.d, eps=LN_EPS)
+        self.grad_checkpoint = False
 
     def hidden(self, tgt_ids: torch.Tensor, memory: torch.Tensor) -> torch.Tensor:
         """Decoder states after the final LayerNorm: (B, L, d)."""
         x = self.tok(tgt_ids) + self.pos  # (B, L, d)
         for blk in self.blocks:
-            x = blk(x, memory)
+            if self.grad_checkpoint and self.training:
+                x = _ckpt(blk, x, memory, use_reentrant=False)
+            else:
+                x = blk(x, memory)
         return self.ln_f(x)
 
     def project(self, h: torch.Tensor) -> torch.Tensor:

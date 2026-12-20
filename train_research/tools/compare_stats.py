@@ -64,6 +64,43 @@ def has_repeat(line):
     return False
 
 
+def _is_ja_char(ch):
+    return ("\u3040" <= ch <= "\u309f") or ("\u4e00" <= ch <= "\u9fff")
+
+
+def has_char_stutter3(line):
+    """Same hiragana or kanji repeated 3+ times in a row (e.g. 'るるる')."""
+    for i in range(len(line) - 2):
+        if _is_ja_char(line[i]) and line[i] == line[i + 1] == line[i + 2]:
+            return True
+    return False
+
+
+def has_two_char_repeat(line):
+    """Whole line collapsed to a single Japanese character repeated twice."""
+    s = line.strip()
+    return len(s) == 2 and _is_ja_char(s[0]) and s[0] == s[1]
+
+
+def is_collapsed_short(line, src_line):
+    """Severely under-translated non-empty line relative to source length."""
+    s = src_line.strip()
+    h = line.strip()
+    if not s or not h:
+        return False
+    if len(s) >= 12 and len(h) <= 2:
+        return True
+    if len(s) >= 20 and (len(h) / len(s)) < 0.15:
+        return True
+    return False
+
+
+def is_low_unique_ratio(line):
+    """4+ char line whose unique-character ratio collapses to <= 0.45."""
+    h = line.strip()
+    return len(h) >= 4 and (len(set(h)) / len(h)) <= 0.45
+
+
 def brackets_balanced(line):
     stack = []
     for ch in line:
@@ -82,6 +119,11 @@ def stats_for(pred, source, teacher):
     empty = 0
     repeated = 0
     doubled = 0
+    stutter3 = 0
+    two_char_rep = 0
+    collapsed_short = 0
+    low_uniq = 0
+    broken_lines = 0
     fp_denominator = 0
     fp_mixed = 0
     bracket_lines = 0
@@ -103,6 +145,16 @@ def stats_for(pred, source, teacher):
                 repeated += 1
             if any(p in line for p in DOUBLED_PUNCT):
                 doubled += 1
+            c_st3 = has_char_stutter3(line)
+            c_2r = has_two_char_repeat(line)
+            c_col = is_collapsed_short(line, src_line)
+            c_lu = is_low_unique_ratio(line)
+            stutter3 += int(c_st3)
+            two_char_rep += int(c_2r)
+            collapsed_short += int(c_col)
+            low_uniq += int(c_lu)
+            if c_st3 or c_2r or c_col or c_lu:
+                broken_lines += 1
             for form in FIRST_PERSON:
                 if form in line:
                     forms.add(form)
@@ -125,6 +177,12 @@ def stats_for(pred, source, teacher):
         "repeated_pct": round(100.0 * repeated / n_lines, 1) if n_lines else 0.0,
         "doubled_punct_lines": doubled,
         "doubled_punct_pct": round(100.0 * doubled / n_lines, 1) if n_lines else 0.0,
+        "stutter3_lines": stutter3,
+        "two_char_rep_lines": two_char_rep,
+        "collapsed_short_lines": collapsed_short,
+        "low_uniq_lines": low_uniq,
+        "broken_lines": broken_lines,
+        "broken_pct": round(100.0 * broken_lines / n_lines, 1) if n_lines else 0.0,
         "first_person_mixed": fp_mixed,
         "first_person_songs": fp_denominator,
         "bracket_lines": bracket_lines,
@@ -156,6 +214,8 @@ def main(argv=None):
             f"{label}: songs={s['songs']} lines={s['lines']} "
             f"empty={s['empty_lines']} repeated={s['repeated_lines']} ({s['repeated_pct']}%) "
             f"doubled_punct={s['doubled_punct_lines']} ({s['doubled_punct_pct']}%) "
+            f"broken={s['broken_lines']} ({s['broken_pct']}%, "
+            f"st3={s['stutter3_lines']}/2r={s['two_char_rep_lines']}/col={s['collapsed_short_lines']}/lu={s['low_uniq_lines']}) "
             f"first_person_mixed={s['first_person_mixed']}/{s['first_person_songs']} "
             f"brackets kept={s['bracket_kept']} matched={s['bracket_matched']} "
             f"of {s['bracket_lines']}"

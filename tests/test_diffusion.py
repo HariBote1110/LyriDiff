@@ -719,3 +719,260 @@ def test_corrupt_context_only_touches_context_non_pad():
     assert torch.equal(out, again)
     untouched = corrupt_context(tgt, ctx, 0.0, _gen(0))
     assert torch.equal(untouched, tgt)
+
+
+def test_sample_margin_prefers_clear_gap_over_close_tie():
+    init = torch.full((1, 4), PAD_ID, dtype=torch.long)
+    target_pos = torch.ones(1, 4, dtype=torch.bool)
+    seen_steps = []
+
+    def denoise(x):
+        seen_steps.append(x.clone())
+        logits = torch.full((1, 4, V), -10.0)
+        # Pos 0, 2, 3: top1=6 (logit 3.0), top2=7 (logit 2.9) -> high prob, tiny margin
+        for p in (0, 2, 3):
+            logits[0, p, 6] = 3.0
+            logits[0, p, 7] = 2.9
+        # Pos 1: top1=8 (logit 2.5), top2=9 (logit 0.0) -> lower peak logit, huge margin
+        logits[0, 1, 8] = 2.5
+        logits[0, 1, 9] = 0.0
+        return logits
+
+    out = sample(denoise, init, target_pos, steps=2, confidence="margin")
+    assert len(seen_steps) == 2
+    # After step 1 (M=4, remaining=3 -> 1 commit), pos 1 (largest margin) is committed.
+    assert int(seen_steps[1][0, 1]) == 8
+    assert int(seen_steps[1][0, 0]) == MASK_ID
+    assert int(out[0, 0]) == 6 and int(out[0, 1]) == 8
+
+
+def test_sample_pad_first_commits_high_conf_pad_on_step1():
+    init = torch.full((1, 6), PAD_ID, dtype=torch.long)
+    target_pos = torch.ones(1, 6, dtype=torch.bool)
+    seen = []
+
+    def denoise(x):
+        seen.append(x.clone())
+        logits = torch.full((1, 6, V), -10.0)
+        # Positions 4, 5 are strongly PAD_ID; positions 0..3 are text tokens 6..9.
+        logits[0, 0, 6] = 5.0
+        logits[0, 1, 7] = 4.0
+        logits[0, 2, 8] = 3.0
+        logits[0, 3, 9] = 2.0
+        logits[0, 4, PAD_ID] = 10.0
+        logits[0, 5, PAD_ID] = 10.0
+        return logits
+
+    out = sample(denoise, init, target_pos, steps=2, pad_first=True)
+    # Step 1 commits PADs (4, 5) + 1 of 4 text tokens (pos 0).
+    assert int(seen[1][0, 4]) == PAD_ID
+    assert int(seen[1][0, 5]) == PAD_ID
+    assert int(seen[1][0, 0]) == 6
+    assert int(seen[1][0, 1]) == MASK_ID
+    assert out[0].tolist() == [6, 7, 8, 9, PAD_ID, PAD_ID]
+
+
+def test_sample_remask_steps_refines_low_confidence_positions():
+    init = torch.full((1, 2), PAD_ID, dtype=torch.long)
+    target_pos = torch.tensor([[True, True]])
+
+    def denoise(x):
+        logits = torch.full((1, 2, V), -10.0)
+        if int(x[0, 0]) == MASK_ID and int(x[0, 1]) == MASK_ID:
+            logits[0, 0, 6] = 5.0
+            logits[0, 1, 7] = 1.0
+            logits[0, 1, 8] = 0.8  # low confidence on pos 1 initially
+        elif int(x[0, 0]) == 6 and int(x[0, 1]) == 7:
+            # Evaluation pass: pos 1 has low confidence for token 7
+            logits[0, 0, 6] = 8.0
+            logits[0, 1, 9] = 6.0
+            logits[0, 1, 7] = -2.0
+        else:
+            # Refill pass when pos 1 is remasked
+            logits[0, 0, 6] = 8.0
+            logits[0, 1, 9] = 6.0
+        return logits
+
+    base = sample(denoise, init, target_pos, steps=1, remask_steps=0)
+    refined = sample(denoise, init, target_pos, steps=1, remask_steps=1, remask_ratio=0.5)
+    assert base[0].tolist() == [6, 7]
+    assert refined[0].tolist() == [6, 9]
+
+
+def test_sample_no_repeat_adjacent_avoids_duplicate_neighbor_token():
+    init = torch.full((1, 4), PAD_ID, dtype=torch.long)
+    target_pos = torch.ones(1, 4, dtype=torch.bool)
+
+    def denoise(x):
+        logits = torch.full((1, 4, V), -10.0)
+        logits[0, 0, 6] = 10.0  # committed on step 1
+        # Pos 1 prefers token 6 slightly over token 7, which would duplicate pos 0.
+        logits[0, 1, 6] = 3.0
+        logits[0, 1, 7] = 2.0
+        logits[0, 2, 8] = 3.0
+        logits[0, 3, 9] = 3.0
+        return logits
+
+    plain = sample(denoise, init, target_pos, steps=2, no_repeat_adjacent=False)
+    dedup = sample(denoise, init, target_pos, steps=2, no_repeat_adjacent=True)
+    assert plain[0].tolist() == [6, 6, 8, 9]
+    assert dedup[0].tolist() == [6, 7, 8, 9]
+
+
+def test_sample_return_confidence_returns_tuple():
+    init = torch.full((1, 2), PAD_ID, dtype=torch.long)
+    target_pos = torch.tensor([[True, False]])
+
+    def denoise(x):
+        logits = torch.full((1, 2, V), -10.0)
+        logits[0, 0, 6] = 5.0
+        return logits
+
+    out, conf = sample(denoise, init, target_pos, steps=1, return_confidence=True)
+    assert out[0].tolist() == [6, PAD_ID]
+    assert float(conf[0, 0]) > 0.9
+    assert float(conf[0, 1]) == 0.0
+
+
+def test_sample_remask_protects_specified_token_ids():
+    init = torch.full((1, 3), PAD_ID, dtype=torch.long)
+    target_pos = torch.tensor([[True, True, True]])
+
+    def denoise(x):
+        logits = torch.full((1, 3, V), -10.0)
+        if (x == MASK_ID).all():
+            logits[0, 0, 10] = 5.0
+            logits[0, 1, 7] = 5.0
+            logits[0, 2, 11] = 5.0
+        elif not (x == MASK_ID).any():
+            logits[0, 0, 12] = 6.0
+            logits[0, 0, 10] = -2.0
+            logits[0, 1, 8] = 4.0
+            logits[0, 1, 7] = 1.0
+            logits[0, 2, 13] = 6.0
+            logits[0, 2, 11] = -2.0
+        else:
+            logits[0, :, 9] = 8.0
+        return logits
+
+    unprotected = sample(denoise, init, target_pos, steps=1, remask_steps=1, remask_ratio=0.7)
+    assert unprotected[0].tolist() == [9, 7, 9]
+
+    protected = sample(
+        denoise, init, target_pos, steps=1, remask_steps=1, remask_ratio=0.7, protected_ids={10, 11}
+    )
+    assert protected[0].tolist() == [10, 9, 11]
+
+
+def test_sample_remask_threshold_skips_confident_tokens_and_stops_early():
+    init = torch.full((1, 2), PAD_ID, dtype=torch.long)
+    target_pos = torch.tensor([[True, True]])
+    calls = 0
+
+    def denoise(x):
+        nonlocal calls
+        calls += 1
+        logits = torch.full((1, 2, V), -10.0)
+        # Both positions have > 0.99 confidence for tokens 6 and 7
+        logits[0, 0, 6] = 10.0
+        logits[0, 1, 7] = 10.0
+        return logits
+
+    out = sample(
+        denoise, init, target_pos, steps=1, remask_steps=3, remask_ratio=0.5, remask_threshold=0.8
+    )
+    assert out[0].tolist() == [6, 7]
+    # 1 initial step + 1 eval pass that detects nothing below threshold and breaks early (no refill)
+    assert calls == 2
+
+
+def test_sample_remask_non_adjacent_never_remasks_neighbors_and_prioritizes_dups():
+    init = torch.full((1, 4), PAD_ID, dtype=torch.long)
+    target_pos = torch.ones(1, 4, dtype=torch.bool)
+    remask_snapshots = []
+
+    def denoise(x):
+        if (x == MASK_ID).any() and not (x == MASK_ID).all():
+            remask_snapshots.append(x.clone())
+        logits = torch.full((1, 4, V), -10.0)
+        if (x == MASK_ID).all():
+            # Initial pass produces adjacent dup [6, 6, 8, 9]
+            logits[0, 0, 6] = 5.0
+            logits[0, 1, 6] = 5.0
+            logits[0, 2, 8] = 5.0
+            logits[0, 3, 9] = 5.0
+        elif not (x == MASK_ID).any():
+            # Eval pass: pos 0 & pos 1 both moderate prob, pos 2 slightly lower,
+            # but pos 1 duplicates pos 0 so its rank score is 0.25x and gets picked first.
+            logits[0, 0, 6] = 1.0
+            logits[0, 0, 7] = 0.0
+            logits[0, 1, 6] = 1.0
+            logits[0, 1, 7] = 0.0
+            logits[0, 2, 8] = 0.8
+            logits[0, 2, 9] = 0.0
+            logits[0, 3, 9] = 1.2
+            logits[0, 3, 10] = 0.0
+        else:
+            # Refill pass: fix remasked pos 1 -> 7, pos 3 -> 10
+            logits[0, 0, 6] = 8.0
+            logits[0, 1, 7] = 8.0
+            logits[0, 2, 8] = 8.0
+            logits[0, 3, 10] = 8.0
+        return logits
+
+    out = sample(
+        denoise,
+        init,
+        target_pos,
+        steps=1,
+        remask_steps=1,
+        remask_ratio=0.75,
+        remask_non_adjacent=True,
+    )
+    assert len(remask_snapshots) == 1
+    masked_pos = (remask_snapshots[0][0] == MASK_ID).nonzero(as_tuple=True)[0].tolist()
+    # Pos 1 (dup) picked first, blocking 0 and 2, so only 1 and 3 can be remasked together.
+    assert masked_pos == [1, 3]
+    assert out[0].tolist() == [6, 7, 8, 10]
+
+
+def test_sample_remask_text_only_ignores_high_conf_pad_in_budget():
+    # 2 text tokens + 8 PAD tokens = 10 target positions.
+    # With remask_text_only=True and remask_ratio=0.5, k_remask = round(2 * 0.5) = 1 (not 5!).
+    init = torch.full((1, 10), PAD_ID, dtype=torch.long)
+    target_pos = torch.ones(1, 10, dtype=torch.bool)
+    remask_counts = []
+
+    def denoise(x):
+        if (x == MASK_ID).any() and not (x == MASK_ID).all():
+            remask_counts.append(int((x == MASK_ID).sum()))
+        logits = torch.full((1, 10, V), -10.0)
+        if (x == MASK_ID).all():
+            logits[0, 0, 6] = 5.0
+            logits[0, 1, 7] = 5.0
+            logits[0, 2:, PAD_ID] = 10.0
+        elif not (x == MASK_ID).any():
+            logits[0, 0, 6] = 0.5
+            logits[0, 0, 8] = 0.4
+            logits[0, 1, 7] = 2.0
+            logits[0, 1, 9] = 0.0
+            logits[0, 2:, PAD_ID] = 10.0
+        else:
+            logits[0, 0, 8] = 8.0
+            logits[0, 1, 7] = 8.0
+            logits[0, 2:, PAD_ID] = 10.0
+        return logits
+
+    out = sample(
+        denoise,
+        init,
+        target_pos,
+        steps=1,
+        remask_steps=1,
+        remask_ratio=0.5,
+        remask_text_only=True,
+    )
+    assert remask_counts == [1]
+    assert out[0, :2].tolist() == [8, 7]
+    assert all(t == PAD_ID for t in out[0, 2:].tolist())
+

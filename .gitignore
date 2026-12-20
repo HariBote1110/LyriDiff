@@ -2,6 +2,7 @@
 data/
 
 # モデル・書き出し成果物
+ckpt/
 *.pt
 *.safetensors
 *.mlpackage/
@@ -12,6 +13,7 @@ checkpoints*/
 
 # Python
 .venv/
+.pytest_cache/
 __pycache__/
 *.pyc
 

@@ -283,3 +283,146 @@ def test_stub_truncation_is_reported_and_cut_to_slot_length():
 def test_invalid_ctx_raises(ctx):
     with pytest.raises(ValueError):
         translate_song(StubModel(), FakeTokeniser(), ["hi"], steps=2, ctx=ctx)
+
+
+def test_strip_timestamps_removes_lrc_prefixes_including_colon():
+    model = StubModel()
+    tok = FakeTokeniser()
+    lines = ["[00:13:67] hi there", "[01:02.345] [01:05.00] one two", "[00:20.00]"]
+    result = translate_song(model, tok, lines, steps=2, ctx=0, strip_timestamps=True)
+    assert result["lines"] == [
+        _expected_output("hi there"),
+        _expected_output("one two"),
+        "",
+    ]
+
+
+def test_dedupe_lines_unifies_repeated_source_lines():
+    """When the same source line appears twice, dedupe_lines picks the higher-confidence one."""
+    class PositionAwareModel(StubModel):
+        def __init__(self):
+            super().__init__()
+            self.denoiser = self._Denoise()
+
+        class _Denoise:
+            def __call__(self, tgt_ids: torch.Tensor, memory: torch.Tensor) -> torch.Tensor:
+                logits = torch.full((tgt_ids.shape[0], tgt_ids.shape[1], VOCAB), -10.0)
+                # Line 0 (pos 0..S-1): low confidence, predicts 'b' (id 11)
+                logits[0, 0, 11] = 1.0
+                logits[0, 0, 12] = 0.8
+                logits[0, 1:S, PAD_ID] = 10.0
+                # Line 1 (pos S..2S-1): high confidence, predicts 'c' (id 12)
+                logits[0, S, 12] = 8.0
+                logits[0, S + 1 : 2 * S, PAD_ID] = 10.0
+                return logits
+
+    model = PositionAwareModel()
+    tok = FakeTokeniser()
+    plain = translate_song(model, tok, ["a", "a"], steps=2, ctx=0, dedupe_lines=False)
+    unified = translate_song(model, tok, ["a", "a"], steps=2, ctx=0, dedupe_lines=True)
+    assert plain["lines"] == ["b", "c"]
+    assert unified["lines"] == ["c", "c"]
+
+
+def test_clean_doubled_punct_collapses_parallel_decoding_artifacts():
+    from lyridiff.translate import clean_doubled_punct
+
+    assert clean_doubled_punct("夜が明ける、、光が差す。。") == "夜が明ける、光が差す。"
+    assert clean_doubled_punct("静かに、。眠る。、") == "静かに。眠る。"
+    assert clean_doubled_punct("このまま…歩いていこう。") == "このまま…歩いていこう。"
+
+
+def test_polish_lines_redecodes_bad_line_using_bidirectional_context():
+    """Bidirectional line polishing keeps surrounding lines clean and fixes a stuttering line."""
+
+    class PolishModel(StubModel):
+        def __init__(self):
+            super().__init__()
+            self.denoiser = self._Denoise()
+
+        class _Denoise:
+            def __init__(self):
+                self.saw_bidirectional_ctx = False
+
+            def __call__(self, tgt_ids: torch.Tensor, memory: torch.Tensor) -> torch.Tensor:
+                logits = torch.full((tgt_ids.shape[0], tgt_ids.shape[1], VOCAB), -10.0)
+                # Line 0 (pos 0..S-1): confident "ab" (10, 11)
+                logits[0, 0, 10] = 8.0
+                logits[0, 1, 11] = 8.0
+                logits[0, 2:S, PAD_ID] = 10.0
+                # Line 2 (pos 2S..3S-1): confident "ef" (14, 15)
+                logits[0, 2 * S, 14] = 8.0
+                logits[0, 2 * S + 1, 15] = 8.0
+                logits[0, 2 * S + 2 : 3 * S, PAD_ID] = 10.0
+
+                # Line 1 (pos S..2S-1): when surrounded by clean line 0 AND clean line 2,
+                # produce clean "cd" (12, 13); otherwise produce stuttering "cc" (12, 12).
+                if int(tgt_ids[0, 0]) == 10 and int(tgt_ids[0, 2 * S]) == 14 and int(tgt_ids[0, S]) == MASK_ID:
+                    self.saw_bidirectional_ctx = True
+                    logits[0, S, 12] = 8.0
+                    logits[0, S + 1, 13] = 8.0
+                else:
+                    logits[0, S, 12] = 1.0
+                    logits[0, S + 1, 12] = 1.0
+                logits[0, S + 2 : 2 * S, PAD_ID] = 10.0
+                return logits
+
+    model = PolishModel()
+    tok = FakeTokeniser()
+    plain = translate_song(model, tok, ["aa", "bb", "cc"], steps=1, ctx=0, polish_lines=0)
+    assert plain["lines"] == ["ab", "cc", "ef"]
+
+    model2 = PolishModel()
+    polished = translate_song(
+        model2, tok, ["aa", "bb", "cc"], steps=1, ctx=0, polish_lines=1, polish_steps=2
+    )
+    assert model2.denoiser.saw_bidirectional_ctx
+    assert polished["lines"] == ["ab", "cd", "ef"]
+
+
+def test_dedupe_lines_prefers_stutter_free_over_higher_confidence_stutter():
+    """dedupe_lines should pick a stutter-free chorus copy even if a stuttering copy has higher conf."""
+
+    class StutterChorusModel(StubModel):
+        def __init__(self):
+            super().__init__()
+            self.denoiser = self._Denoise()
+
+        class _Denoise:
+            def __call__(self, tgt_ids: torch.Tensor, memory: torch.Tensor) -> torch.Tensor:
+                logits = torch.full((tgt_ids.shape[0], tgt_ids.shape[1], VOCAB), -10.0)
+                # Line 0: very high confidence stuttering "bb" (11, 11)
+                logits[0, 0, 11] = 10.0
+                logits[0, 1, 11] = 10.0
+                logits[0, 2:S, PAD_ID] = 10.0
+                # Line 1: moderate confidence clean "bc" (11, 12)
+                logits[0, S, 11] = 2.0
+                logits[0, S + 1, 12] = 2.0
+                logits[0, S + 2 : 2 * S, PAD_ID] = 10.0
+                return logits
+
+    model = StutterChorusModel()
+    tok = FakeTokeniser()
+    unified = translate_song(model, tok, ["aa", "aa"], steps=1, ctx=0, dedupe_lines=True)
+    assert unified["lines"] == ["bc", "bc"]
+
+
+def test_evaluate_preset_quality_resolution_and_override():
+    from lyridiff.cli.evaluate import _parser, resolve_decode_kwargs
+
+    args = _parser().parse_args(
+        ["--checkpoint", "c.pt", "--tokeniser", "t.model", "--songs", "s.jsonl", "--out", "o.jsonl", "--preset", "quality"]
+    )
+    cfg = resolve_decode_kwargs(args)
+    assert cfg["steps"] == 64
+    assert cfg["ctx"] == 16
+    assert cfg["remask_steps"] == 8
+    assert cfg["polish_lines"] == 6
+    assert cfg["dedupe_lines"] is True
+
+    args_override = _parser().parse_args(
+        ["--checkpoint", "c.pt", "--tokeniser", "t.model", "--songs", "s.jsonl", "--out", "o.jsonl", "--preset", "quality", "--steps", "32"]
+    )
+    assert resolve_decode_kwargs(args_override)["steps"] == 32
+
+

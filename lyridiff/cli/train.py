@@ -28,6 +28,12 @@ def _parser() -> argparse.ArgumentParser:
     for f in dataclasses.fields(TrainConfig):
         flag = "--" + f.name.replace("_", "-")
         required = f.default is dataclasses.MISSING
+        if f.type is bool:
+            parser.add_argument(
+                flag, dest=f.name, action="store_true", default=bool(f.default),
+                help=f"default: {f.default!r}",
+            )
+            continue
         kwargs = dict(dest=f.name, type=_scalar_type(f.type), required=required)
         if not required:
             kwargs["default"] = f.default

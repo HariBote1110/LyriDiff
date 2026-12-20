@@ -210,6 +210,7 @@ def test_split_song_with_drops_at_start_middle_and_end():
         "no_japanese": 1,
         "length_ratio": 1,
         "repeated_char": 1,
+        "romaji": 0,
         "lines_in": 10,
         "lines_kept": 5,
         "segments": 3,
@@ -296,3 +297,37 @@ def test_filter_songs_aggregates_segments_and_counters():
 def test_filter_songs_propagates_length_mismatch():
     with pytest.raises(ValueError):
         filter_songs([(["a"], ["b", "c"])])
+
+
+# --- 規則 6: romaji ----------------------------------------------------------
+
+def test_romaji_lines_and_songs_are_dropped():
+    from lyridiff.filter import is_romaji_line, is_romaji_song
+
+    assert is_romaji_line("kokoro no naka de kimi wo omou")
+    assert is_romaji_line("yozora no hoshi ga hikaru kara")
+    assert line_drop_reason("kokoro no naka de kimi wo omou", "心の中で君を想う") == "romaji"
+    assert not is_romaji_line("I walk home tonight under the rain")
+    assert not is_romaji_line("Come home to me one more time")
+    assert not is_romaji_line("Oh no, do not go away")
+
+    romaji_song = [
+        "kokoro no naka de kimi wo omou",
+        "yozora no hoshi ga hikaru kara",
+        "tsuki no hikari wo sagashiteru",
+        "arigatou to tsutaetai yo",
+        "Oh yeah",
+    ]
+    assert is_romaji_song(romaji_song)
+    segments, counter = split_song(romaji_song, ["心の中で君を想う"] * len(romaji_song))
+    assert segments == []
+    assert counter["romaji"] == len(romaji_song)
+    assert counter["lines_kept"] == 0
+
+    english_song = [
+        "I walk home tonight",
+        "Dark streets below",
+        "Now the rain falls",
+        "We sing out loud",
+    ]
+    assert not is_romaji_song(english_song)

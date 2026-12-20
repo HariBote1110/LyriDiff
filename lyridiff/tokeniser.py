@@ -92,6 +92,18 @@ class Tokeniser:
         kept = [int(i) for i in ids if int(i) not in (PAD_ID, MASK_ID)]
         return self._sp.decode(kept)
 
+    def bracket_token_ids(self, brackets: str = "()（）[]「」『』【】") -> list[int]:
+        """Return token ids whose piece text contains any bracket character."""
+        bset = set(brackets)
+        ids: list[int] = []
+        for idx in range(self.vocab_size):
+            if idx in (PAD_ID, UNK_ID, BOS_ID, EOS_ID, MASK_ID, SEP_ID):
+                continue
+            piece = self._sp.id_to_piece(idx)
+            if any(ch in bset for ch in piece):
+                ids.append(idx)
+        return ids
+
     def sha256(self) -> str:
         with open(self._model_path, "rb") as f:
             return hashlib.sha256(f.read()).hexdigest()

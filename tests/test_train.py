@@ -667,3 +667,71 @@ def test_resume_with_context_recipe_is_bitwise_equivalent(tmp_path):
     for section in ("model", "ema"):
         for key in a[section]:
             assert torch.equal(a[section][key], b[section][key]), f"{section}/{key} differs"
+
+
+def test_grad_accum_and_checkpoint_match_plain_run(tmp_path):
+    bundle = make_bundle(tmp_path / "b", seed=23)
+    kw = dict(total_steps=4, warmup_steps=2, lr=1e-3, batch_size=4)
+    plain = make_cfg(tmp_path / "plain", bundle, **kw)
+    low_vram = make_cfg(
+        tmp_path / "low_vram", bundle, grad_accum=2, grad_checkpoint=True, ema_cpu=True, **kw
+    )
+    train(plain)
+    train(low_vram)
+
+    a = torch.load(Path(plain.ckpt_dir) / "latest.pt", map_location="cpu", weights_only=True)
+    b = torch.load(Path(low_vram.ckpt_dir) / "latest.pt", map_location="cpu", weights_only=True)
+    for section in ("model", "ema"):
+        for key in a[section]:
+            assert torch.allclose(a[section][key], b[section][key], atol=1e-5, rtol=1e-4), (
+                f"{section}/{key} differs"
+            )
+
+
+def test_ema_cpu_validation_and_resume(tmp_path):
+    bundle = make_bundle(tmp_path / "b", seed=24)
+    val = make_bundle(tmp_path / "v", seed=25)
+    kw = dict(
+        val_bundle=val, val_every=2, val_batches=1, ckpt_every=2,
+        grad_accum=2, grad_checkpoint=True, ema_cpu=True, warmup_steps=10,
+    )
+    part = make_cfg(tmp_path / "run", bundle, total_steps=2, **kw)
+    train(part)
+    os.remove(Path(part.ckpt_dir) / "DONE")
+    resumed = make_cfg(tmp_path / "run", bundle, total_steps=4, **kw)
+    assert train(resumed) == {"step": 4, "resumed_from": 2}
+    logs = read_log(Path(resumed.ckpt_dir))
+    assert any("val_loss" in rec for rec in logs)
+
+
+def test_low_vram_cli_flags():
+    from lyridiff.cli.train import _parser
+
+    cfg = TrainConfig(ckpt_dir="c", train_bundle="b", total_steps=1)
+    assert cfg.grad_accum == 1 and cfg.grad_checkpoint is False and cfg.ema_cpu is False
+    assert cfg.ema_every == 1 and cfg.compile is False
+    args = _parser().parse_args([
+        "--ckpt-dir", "c", "--train-bundle", "b", "--total-steps", "1",
+        "--grad-accum", "6", "--grad-checkpoint", "--ema-cpu",
+        "--ema-every", "8", "--compile",
+    ])
+    assert args.grad_accum == 6
+    assert args.grad_checkpoint is True
+    assert args.ema_cpu is True
+    assert args.ema_every == 8
+    assert args.compile is True
+
+
+def test_ema_every_updates_before_ckpt_and_keeps_model_identical(tmp_path):
+    bundle = make_bundle(tmp_path / "b", seed=26)
+    kw = dict(total_steps=5, warmup_steps=2, lr=1e-3, batch_size=4, ckpt_every=5)
+    a_cfg = make_cfg(tmp_path / "a", bundle, ema_every=1, **kw)
+    b_cfg = make_cfg(tmp_path / "b_run", bundle, ema_every=3, ema_cpu=True, **kw)
+    train(a_cfg)
+    train(b_cfg)
+
+    a = torch.load(Path(a_cfg.ckpt_dir) / "latest.pt", map_location="cpu", weights_only=True)
+    b = torch.load(Path(b_cfg.ckpt_dir) / "latest.pt", map_location="cpu", weights_only=True)
+    for key in a["model"]:
+        assert torch.equal(a["model"][key], b["model"][key]), key
+        assert torch.allclose(a["ema"][key], b["ema"][key], atol=1e-3, rtol=1e-3), key

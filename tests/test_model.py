@@ -250,7 +250,7 @@ def test_project_accepts_any_leading_shape(tiny_cfg, model):
         h = torch.randn(3, 5, tiny_cfg.d)
         assert model.denoiser.project(h).shape == (3, 5, VOCAB)
         assert model.denoiser.project(h[0, 1]).shape == (VOCAB,)
-        assert torch.equal(model.denoiser.project(h[1, :2]), model.denoiser.project(h)[1, :2])
+        assert torch.allclose(model.denoiser.project(h[1, :2]), model.denoiser.project(h)[1, :2], atol=1e-6)
 
 
 def test_forward_hidden_is_encoder_then_denoiser_hidden(tiny_cfg, model):

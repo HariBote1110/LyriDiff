@@ -30,7 +30,7 @@ from lyridiff.diffusion import (
     sample_line_t,
     sample_t,
 )
-from lyridiff.model import LyriDiffModel
+from lyridiff.model import LyriDiffModel, set_gradient_checkpointing
 from lyridiff.shards import Bundle
 
 VAL_T_GRID = (0.1, 0.3, 0.5, 0.7, 0.9)
@@ -71,6 +71,12 @@ class TrainConfig:
     line_t_prob: float = 0.0  # probability that an example uses per-line noise levels
     line_t_clean_prob: float = 0.15  # per target line under per-line noise: probability of level 0
     line_t_full_prob: float = 0.15  # per target line under per-line noise: probability of level 1
+    grad_accum: int = 1
+    grad_checkpoint: bool = False
+    ema_cpu: bool = False
+    ema_every: int = 1
+    compile: bool = False
+    pad_loss_weight: float = 1.0
     num_workers: int = 0
     device: str = "auto"
 
@@ -100,7 +106,7 @@ def ema_update(ema: dict, model: nn.Module, decay: float) -> None:
     """ema[k] = decay * ema[k] + (1 - decay) * param, for every floating tensor of the state dict."""
     for k, v in model.state_dict().items():
         if v.is_floating_point():
-            ema[k].mul_(decay).add_(v.detach(), alpha=1 - decay)
+            ema[k].mul_(decay).add_(v.detach().to(ema[k].device), alpha=1 - decay)
 
 
 def step_generator(seed: int, step: int) -> torch.Generator:
@@ -256,7 +262,7 @@ class _EpochBatchSampler:
         return self._last - self._first
 
 
-def _update_batches(dataset, cfg: TrainConfig, start: int, total: int):
+def _update_batches(dataset, cfg: TrainConfig, start: int, total: int, *, pin_memory: bool = False):
     """Yield (step, collated batch) for updates start .. total - 1."""
     spe = len(dataset) // cfg.batch_size
     if spe == 0:
@@ -268,7 +274,13 @@ def _update_batches(dataset, cfg: TrainConfig, start: int, total: int):
         if hasattr(dataset, "set_epoch"):
             dataset.set_epoch(epoch)
         sampler = _EpochBatchSampler(len(dataset), cfg.batch_size, cfg.seed, epoch, first, last)
-        loader = DataLoader(dataset, batch_sampler=sampler, num_workers=cfg.num_workers, collate_fn=collate)
+        loader = DataLoader(
+            dataset,
+            batch_sampler=sampler,
+            num_workers=cfg.num_workers,
+            collate_fn=collate,
+            pin_memory=pin_memory,
+        )
         for batch in loader:
             yield step, batch
             step += 1
@@ -365,7 +377,11 @@ def _save_checkpoint(ckpt_dir: Path, model, ema, optimiser, step: int, cfg: Trai
     os.replace(tmp, step_path)
 
     latest_tmp = ckpt_dir / ".latest.pt.tmp"
-    shutil.copyfile(step_path, latest_tmp)
+    latest_tmp.unlink(missing_ok=True)
+    try:
+        os.link(step_path, latest_tmp)
+    except OSError:
+        shutil.copyfile(step_path, latest_tmp)
     os.replace(latest_tmp, ckpt_dir / "latest.pt")
 
     kept = sorted(ckpt_dir.glob("step_*.pt"))
@@ -379,27 +395,47 @@ def _append_log(ckpt_dir: Path, record: dict) -> None:
 
 
 def _run(cfg: TrainConfig, ckpt_dir: Path) -> dict:
+    if cfg.grad_accum < 1 or cfg.batch_size % cfg.grad_accum != 0:
+        raise ValueError(
+            f"batch_size ({cfg.batch_size}) must be divisible by grad_accum ({cfg.grad_accum})"
+        )
+    if cfg.ema_every < 1:
+        raise ValueError(f"ema_every ({cfg.ema_every}) must be >= 1")
     device = resolve_device(cfg.device)
+    is_cuda = device.type == "cuda"
+    if is_cuda:
+        torch.set_float32_matmul_precision("high")
+    ema_device = torch.device("cpu") if cfg.ema_cpu else device
     canvas = CanvasConfig(k_lines=cfg.k_lines, slot_len=cfg.slot_len)
 
     torch.manual_seed(cfg.seed)
     model = build_model(cfg).to(device)
-    optimiser = torch.optim.AdamW(
-        param_groups(model, cfg.weight_decay), lr=cfg.lr, betas=(0.9, 0.98), eps=1e-8
-    )
-    ema = {k: v.detach().clone() for k, v in model.state_dict().items()}
+    if cfg.grad_checkpoint:
+        set_gradient_checkpointing(model, True)
+    opt_kwargs = dict(lr=cfg.lr, betas=(0.9, 0.98), eps=1e-8)
+    if is_cuda:
+        opt_kwargs["fused"] = True
+    optimiser = torch.optim.AdamW(param_groups(model, cfg.weight_decay), **opt_kwargs)
+    ema = {k: v.detach().to(ema_device).clone() for k, v in model.state_dict().items()}
 
     start, resumed_from = 0, None
     latest = ckpt_dir / "latest.pt"
     if latest.exists():
-        ck = torch.load(latest, map_location=device, weights_only=True)
+        ck = torch.load(latest, map_location="cpu" if cfg.ema_cpu else device, weights_only=True)
         model.load_state_dict(ck["model"])
-        ema = ck["ema"]
+        ema = {k: v.to(ema_device) for k, v in ck["ema"].items()}
         optimiser.load_state_dict(ck["optimiser"])
+        if cfg.ema_cpu:
+            for st in optimiser.state.values():
+                for sk, sv in st.items():
+                    if torch.is_tensor(sv):
+                        st[sk] = sv.to(device)
         start = int(ck["step"])
         resumed_from = start
     elif cfg.init_from:
-        ck = torch.load(cfg.init_from, map_location=device, weights_only=True)
+        ck = torch.load(cfg.init_from, map_location="cpu" if cfg.ema_cpu else device, weights_only=True)
+        model_sd = ck["model"] if "model" in ck else ck["ema"]
+        ema_sd = ck["ema"] if "ema" in ck else ck["model"]
         mc = ck.get("model_config")
         if mc is not None:
             if int(mc["slot_len"]) != cfg.slot_len:
@@ -408,25 +444,33 @@ def _run(cfg: TrainConfig, ckpt_dir: Path) -> dict:
                 )
             old_k = int(mc["k_lines"])
             if old_k != cfg.k_lines:
-                ck["model"] = expand_positions(ck["model"], old_k, cfg.k_lines, cfg.slot_len, cfg.seed)
-                ck["ema"] = expand_positions(ck["ema"], old_k, cfg.k_lines, cfg.slot_len, cfg.seed)
-        model.load_state_dict(ck["model"])
-        ema = ck["ema"]
+                model_sd = expand_positions(model_sd, old_k, cfg.k_lines, cfg.slot_len, cfg.seed)
+                ema_sd = expand_positions(ema_sd, old_k, cfg.k_lines, cfg.slot_len, cfg.seed)
+        model.load_state_dict(model_sd)
+        ema = {k: v.to(ema_device).clone() for k, v in ema_sd.items()}
 
     dataset = _build_train_dataset(cfg, canvas)
     val_ds = (
         _build_dataset(cfg.val_mode, cfg.val_bundle, canvas, cfg.seed, stride=_window_stride(cfg))
         if cfg.val_bundle else None
     )
-    eval_model = build_model(cfg).to(device) if val_ds is not None else None
+    eval_model = build_model(cfg).to(device) if (val_ds is not None and not cfg.ema_cpu) else None
+    micro_bs = cfg.batch_size // cfg.grad_accum
+    if cfg.compile:
+        enc_fn = torch.compile(model.encoder)
+        dec_hidden_fn = torch.compile(model.denoiser.hidden)
+    else:
+        enc_fn = model.encoder
+        dec_hidden_fn = model.denoiser.hidden
 
     model.train()
     sums = {"loss": 0.0, "ce": 0.0, "acc": 0.0, "ce_text": 0.0, "acc_text": 0.0}
     n_window = 0
+    steps_since_ema = 0
     t_run = time.perf_counter()
     t_window = t_run
 
-    for step, batch in _update_batches(dataset, cfg, start, cfg.total_steps):
+    for step, batch in _update_batches(dataset, cfg, start, cfg.total_steps, pin_memory=is_cuda):
         lr = lr_at(step, cfg)
         for group in optimiser.param_groups:
             group["lr"] = lr
@@ -439,27 +483,79 @@ def _run(cfg: TrainConfig, ckpt_dir: Path) -> dict:
             line_t_prob=cfg.line_t_prob, line_t_clean_prob=cfg.line_t_clean_prob,
             line_t_full_prob=cfg.line_t_full_prob, vocab_size=cfg.vocab,
         )
-        mb = {k: v.to(device) for k, v in mb.items()}
-        with _autocast(device):
-            h = model.forward_hidden(mb["src"], mb["noisy"])
-            logits_masked = model.denoiser.project(h[mb["masked"]])
-        out = mdlm_loss_masked(logits_masked, mb["tgt"], mb["masked"], mb["target_pos"], mb["t"])
-        loss = out["loss"]
-        if not math.isfinite(float(loss.detach())):
-            raise FloatingPointError("non-finite loss")
-
         optimiser.zero_grad(set_to_none=True)
-        loss.backward()
+        if cfg.grad_accum == 1:
+            mb = {k: v.to(device, non_blocking=is_cuda) for k, v in mb.items()}
+            with _autocast(device):
+                h = dec_hidden_fn(mb["noisy"], enc_fn(mb["src"]))
+                logits_masked = model.denoiser.project(h[mb["masked"]])
+            out = mdlm_loss_masked(
+                logits_masked, mb["tgt"], mb["masked"], mb["target_pos"], mb["t"],
+                pad_loss_weight=cfg.pad_loss_weight,
+            )
+            loss = out["loss"]
+            if not math.isfinite(float(loss.detach())):
+                raise FloatingPointError("non-finite loss")
+            loss.backward()
+            step_loss = float(loss.detach())
+            step_ce = float(out["ce"])
+            step_acc = float(out["acc"])
+            step_ce_text = float(out["ce_text"])
+            step_acc_text = float(out["acc_text"])
+        else:
+            denom_total = max(1, int(mb["target_pos"].sum()))
+            step_loss = 0.0
+            ce_num = acc_num = ce_text_num = acc_text_num = 0.0
+            m_total = m_text_total = 0
+            for a in range(cfg.grad_accum):
+                s = a * micro_bs
+                e = s + micro_bs
+                sub_denom = max(1, int(mb["target_pos"][s:e].sum()))
+                sub = {k: v[s:e].to(device, non_blocking=is_cuda) for k, v in mb.items()}
+                with _autocast(device):
+                    h = dec_hidden_fn(sub["noisy"], enc_fn(sub["src"]))
+                    logits_masked = model.denoiser.project(h[sub["masked"]])
+                out = mdlm_loss_masked(
+                    logits_masked, sub["tgt"], sub["masked"], sub["target_pos"], sub["t"],
+                    pad_loss_weight=cfg.pad_loss_weight,
+                )
+                scaled = out["loss"] * (sub_denom / denom_total)
+                if not math.isfinite(float(scaled.detach())):
+                    raise FloatingPointError("non-finite loss")
+                scaled.backward()
+                step_loss += float(scaled.detach())
+                nm = int(out["n_masked"])
+                nt = int(out["n_masked_text"])
+                ce_num += float(out["ce"]) * nm
+                acc_num += float(out["acc"]) * nm
+                ce_text_num += float(out["ce_text"]) * nt
+                acc_text_num += float(out["acc_text"]) * nt
+                m_total += nm
+                m_text_total += nt
+            step_ce = ce_num / m_total if m_total else 0.0
+            step_acc = acc_num / m_total if m_total else 0.0
+            step_ce_text = ce_text_num / m_text_total if m_text_total else 0.0
+            step_acc_text = acc_text_num / m_text_total if m_text_total else 0.0
+
         torch.nn.utils.clip_grad_norm_(model.parameters(), cfg.grad_clip)
         optimiser.step()
-        ema_update(ema, model, cfg.ema_decay)
 
         done = step + 1
-        sums["loss"] += float(loss.detach())
-        sums["ce"] += float(out["ce"])
-        sums["acc"] += float(out["acc"])
-        sums["ce_text"] += float(out["ce_text"])
-        sums["acc_text"] += float(out["acc_text"])
+        steps_since_ema += 1
+        need_ema = (
+            steps_since_ema >= cfg.ema_every
+            or done == cfg.total_steps
+            or (val_ds is not None and done % cfg.val_every == 0)
+            or done % cfg.ckpt_every == 0
+        )
+        if need_ema:
+            ema_update(ema, model, cfg.ema_decay ** steps_since_ema)
+            steps_since_ema = 0
+        sums["loss"] += step_loss
+        sums["ce"] += step_ce
+        sums["acc"] += step_acc
+        sums["ce_text"] += step_ce_text
+        sums["acc_text"] += step_acc_text
         n_window += 1
 
         if done % cfg.log_every == 0 or done == cfg.total_steps:
@@ -481,11 +577,24 @@ def _run(cfg: TrainConfig, ckpt_dir: Path) -> dict:
             t_window = now
 
         if val_ds is not None and (done % cfg.val_every == 0 or done == cfg.total_steps):
-            eval_model.load_state_dict(ema)
-            stats = evaluate(
-                eval_model, val_ds, canvas,
-                seed=cfg.seed, batch_size=cfg.batch_size, n_batches=cfg.val_batches, device=device,
-            )
+            val_bs = micro_bs if cfg.grad_accum > 1 else cfg.batch_size
+            val_nb = cfg.val_batches * cfg.grad_accum if cfg.grad_accum > 1 else cfg.val_batches
+            if cfg.ema_cpu:
+                saved = {k: v.detach().cpu().clone() for k, v in model.state_dict().items()}
+                model.load_state_dict({k: v.to(device) for k, v in ema.items()})
+                try:
+                    stats = evaluate(
+                        model, val_ds, canvas,
+                        seed=cfg.seed, batch_size=val_bs, n_batches=val_nb, device=device,
+                    )
+                finally:
+                    model.load_state_dict({k: v.to(device) for k, v in saved.items()})
+            else:
+                eval_model.load_state_dict(ema)
+                stats = evaluate(
+                    eval_model, val_ds, canvas,
+                    seed=cfg.seed, batch_size=val_bs, n_batches=val_nb, device=device,
+                )
             _append_log(ckpt_dir, {"step": done, **stats})
 
         if done % cfg.ckpt_every == 0 or done == cfg.total_steps:

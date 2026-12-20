@@ -114,13 +114,17 @@ def mdlm_loss_masked(
     masked: torch.Tensor,
     target_pos: torch.Tensor,
     t: torch.Tensor,
+    *,
+    pad_loss_weight: float = 1.0,
 ) -> dict:
     """Masked-diffusion ELBO-style loss from the logits of the masked positions only.
 
     logits_masked is (N, V) with N = masked.sum(), rows in masked.nonzero() order (row-major).
     Cross-entropy over masked positions, weighted by 1 / t of its position (t is (B,) per item or (B, L) per position), summed and divided by the number of
-    target positions in the whole batch (at least 1). Also returns unweighted CE and accuracy over
-    masked positions, both detached (0 if nothing is masked), and the masked count.
+    target positions in the whole batch (at least 1). When pad_loss_weight < 1.0, masked PAD
+    targets are down-weighted so gradient capacity focuses on non-PAD text tokens. Also returns
+    unweighted CE and accuracy over masked positions, both detached (0 if nothing is masked),
+    and the masked count.
 
     The text-only variants (ce_text, acc_text, n_masked_text) repeat the same unweighted metrics
     but keep only masked positions whose target is not PAD_ID, so padding does not dominate them.
@@ -140,10 +144,14 @@ def mdlm_loss_masked(
     t_all = t.to(device=lg.device, dtype=lg.dtype)
     t_m = t_all[masked.to(lg.device)] if t_all.dim() == 2 else t_all[rows]
     ce = F.cross_entropy(lg, tgt_m, reduction="none")  # (N,)
-    loss = (ce / t_m).sum() / denom
+    text = tgt_m != PAD_ID
+    if pad_loss_weight != 1.0:
+        tok_w = torch.where(text, torch.ones_like(ce), torch.full_like(ce, pad_loss_weight))
+        loss = (ce * tok_w / t_m).sum() / denom
+    else:
+        loss = (ce / t_m).sum() / denom
 
     correct = (lg.detach().argmax(dim=-1) == tgt_m).float()
-    text = tgt_m != PAD_ID
     n_text = int(text.sum())
     if n_text == 0:
         ce_text, acc_text = zero, zero
@@ -185,35 +193,187 @@ def remaining_masks(m_total: int, step: int, steps: int) -> int:
     return math.ceil(m_total * math.cos(math.pi / 2 * step / steps))
 
 
+def _compute_confidence(probs: torch.Tensor, confidence: str) -> torch.Tensor:
+    """Compute per-position confidence (B, L) using either max prob or top1-top2 margin."""
+    if confidence == "prob":
+        return probs.max(dim=-1).values
+    if confidence == "margin":
+        top2 = probs.topk(2, dim=-1).values
+        return top2[..., 0] - top2[..., 1]
+    raise ValueError(f"unknown confidence mode: {confidence!r}")
+
+
+def _penalize_adjacent_repeats(
+    logits: torch.Tensor, x: torch.Tensor, penalty: float
+) -> torch.Tensor:
+    """Subtract penalty from logits matching an already-committed adjacent non-PAD token."""
+    if penalty <= 0 or logits.shape[1] < 2:
+        return logits
+    out = logits.clone()
+    for offset in (-1, 1):
+        if offset == -1:
+            nbr = x[:, :-1]
+            dst = out[:, 1:, :]
+        else:
+            nbr = x[:, 1:]
+            dst = out[:, :-1, :]
+        valid = (nbr != MASK_ID) & (nbr != PAD_ID)
+        if valid.any():
+            b_idx, l_idx = valid.nonzero(as_tuple=True)
+            tok_idx = nbr[b_idx, l_idx]
+            dst[b_idx, l_idx, tok_idx] -= penalty
+    return out
+
+
 @torch.no_grad()
 def sample(
     denoise: Callable[[torch.Tensor], torch.Tensor],
     init: torch.Tensor,
     target_pos: torch.Tensor,
     steps: int = 16,
-) -> torch.Tensor:
+    *,
+    confidence: str = "prob",
+    pad_first: bool = False,
+    pad_threshold: float = 0.85,
+    remask_steps: int = 0,
+    remask_ratio: float = 0.25,
+    remask_threshold: float = 1.0,
+    remask_non_adjacent: bool = False,
+    remask_text_only: bool = False,
+    no_repeat_adjacent: bool = False,
+    repeat_penalty: float = 5.0,
+    protected_ids: torch.Tensor | list[int] | set[int] | tuple[int, ...] | None = None,
+    return_confidence: bool = False,
+) -> torch.Tensor | tuple[torch.Tensor, torch.Tensor]:
     """Confidence-ordered masked decoding (Mask-Predict style). Deterministic.
 
     init holds the clean context (PAD in empty slots); whatever sits at target_pos is replaced
     by MASK_ID. Each step commits the most confident predictions so that remaining_masks(M, n, steps)
-    masks remain for each item, where M is that item's initial mask count.
+    masks remain for each item, where M is that item's initial mask count (or non-PAD count after
+    step 1 when pad_first=True).
+
+    When `protected_ids` is provided and `remask_steps > 0`, positions currently holding any token
+    id in `protected_ids` (such as bracket tokens) are excluded from remasking. When
+    `remask_threshold < 1.0`, only positions whose current token probability is strictly below
+    `remask_threshold` are eligible for remasking (skipping confident tokens and stopping early
+    if none qualify). When `remask_text_only=True`, the remask budget scales with non-PAD target
+    tokens rather than the full canvas (including PADs), and high-confidence PADs are excluded.
+    When `remask_non_adjacent=True`, no two adjacent positions are remasked in the same round
+    (preserving clean left/right context for Gibbs-style polishing) and adjacent duplicate tokens
+    are prioritized for repair.
     """
+    if confidence not in ("prob", "margin"):
+        raise ValueError(f"unknown confidence mode: {confidence!r}")
+
     x = torch.where(target_pos, torch.full_like(init, MASK_ID), init)
     initial = target_pos.sum(dim=1).tolist()
+    effective_total = list(initial)
+    token_conf = torch.zeros_like(x, dtype=torch.float32)
 
     for n in range(1, steps + 1):
-        logits = _suppress_mask(denoise(x.clone()))
-        probs = torch.softmax(logits, dim=-1)
-        conf, pred = probs.max(dim=-1)
+        raw_logits = _suppress_mask(denoise(x.clone()))
+        if no_repeat_adjacent:
+            raw_logits = _penalize_adjacent_repeats(raw_logits, x, repeat_penalty)
+        probs = torch.softmax(raw_logits, dim=-1)
+        pred = probs.argmax(dim=-1)
+        conf = _compute_confidence(probs, confidence)
+
+        if pad_first and n == 1:
+            pad_probs = probs[..., PAD_ID]
+            commit_pad = (x == MASK_ID) & target_pos & (pred == PAD_ID) & (pad_probs >= pad_threshold)
+            x = torch.where(commit_pad, torch.full_like(x, PAD_ID), x)
+            token_conf = torch.where(commit_pad, pad_probs, token_conf)
+            for b in range(x.shape[0]):
+                effective_total[b] = int(((x[b] == MASK_ID) & target_pos[b]).sum())
+
         masked_now = (x == MASK_ID) & target_pos
         for b in range(x.shape[0]):
             masked_pos = masked_now[b].nonzero(as_tuple=True)[0]
-            n_commit = masked_pos.numel() - remaining_masks(initial[b], n, steps)
+            n_commit = masked_pos.numel() - remaining_masks(effective_total[b], n, steps)
             if n_commit <= 0:
                 continue
             order = torch.sort(conf[b, masked_pos], descending=True, stable=True).indices
             chosen = masked_pos[order[:n_commit]]
             x[b, chosen] = pred[b, chosen]
+            token_conf[b, chosen] = probs[b, chosen, pred[b, chosen]]
+
+    protected_tensor: torch.Tensor | None = None
+    if protected_ids is not None and remask_steps > 0:
+        if isinstance(protected_ids, torch.Tensor):
+            protected_tensor = protected_ids.to(device=x.device, dtype=x.dtype).reshape(-1)
+        else:
+            id_list = sorted({int(i) for i in protected_ids})
+            if id_list:
+                protected_tensor = torch.tensor(id_list, device=x.device, dtype=x.dtype)
+
+    for r in range(remask_steps):
+        eval_logits = _suppress_mask(denoise(x.clone()))
+        eval_probs = torch.softmax(eval_logits, dim=-1)
+        current_probs = eval_probs.gather(-1, x.unsqueeze(-1)).squeeze(-1)
+        remask_mask = torch.zeros_like(target_pos)
+        eligible = target_pos
+        if protected_tensor is not None and protected_tensor.numel() > 0:
+            eligible = eligible & ~torch.isin(x, protected_tensor)
+        if remask_text_only:
+            if remask_threshold < 1.0:
+                eligible = eligible & ((x != PAD_ID) | (current_probs < remask_threshold))
+            else:
+                eligible = eligible & (x != PAD_ID)
+        if remask_threshold < 1.0:
+            eligible = eligible & (current_probs < remask_threshold)
+
+        rank_score = current_probs
+        if remask_non_adjacent and x.shape[1] >= 2:
+            rank_score = current_probs.clone()
+            is_dup = (x[:, 1:] == x[:, :-1]) & (x[:, 1:] != PAD_ID) & (x[:, 1:] != MASK_ID)
+            rank_score[:, 1:] = torch.where(is_dup, rank_score[:, 1:] * 0.25, rank_score[:, 1:])
+
+        frac = remask_ratio * (1.0 - r / remask_steps)
+        for b in range(x.shape[0]):
+            tgt_idx = eligible[b].nonzero(as_tuple=True)[0]
+            m_cnt = tgt_idx.numel()
+            if m_cnt == 0:
+                continue
+            if remask_text_only:
+                text_cnt = int(((x[b] != PAD_ID) & target_pos[b]).sum())
+                base_cnt = text_cnt if text_cnt > 0 else m_cnt
+            else:
+                base_cnt = int(target_pos[b].sum()) if remask_threshold < 1.0 else m_cnt
+            k_remask = max(1, min(m_cnt, round(base_cnt * frac)))
+            order = torch.sort(rank_score[b, tgt_idx], descending=False, stable=True).indices
+            if remask_non_adjacent:
+                picked: list[int] = []
+                blocked: set[int] = set()
+                for pos in tgt_idx[order].tolist():
+                    if pos in blocked:
+                        continue
+                    picked.append(pos)
+                    blocked.add(pos - 1)
+                    blocked.add(pos)
+                    blocked.add(pos + 1)
+                    if len(picked) >= k_remask:
+                        break
+                if picked:
+                    remask_mask[b, picked] = True
+            else:
+                chosen = tgt_idx[order[:k_remask]]
+                remask_mask[b, chosen] = True
+
+        if not bool(remask_mask.any()):
+            break
+
+        x_remasked = torch.where(remask_mask, torch.full_like(x, MASK_ID), x)
+        ref_logits = _suppress_mask(denoise(x_remasked.clone()))
+        if no_repeat_adjacent:
+            ref_logits = _penalize_adjacent_repeats(ref_logits, x_remasked, repeat_penalty)
+        ref_probs = torch.softmax(ref_logits, dim=-1)
+        ref_pred = ref_probs.argmax(dim=-1)
+        x = torch.where(remask_mask, ref_pred, x)
+        new_conf = ref_probs.gather(-1, x.unsqueeze(-1)).squeeze(-1)
+        token_conf = torch.where(remask_mask, new_conf, token_conf)
+
+    if return_confidence:
+        return x, token_conf
     return x
 
 
